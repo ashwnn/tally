@@ -176,6 +176,7 @@ h2 em {
 .hero-image img,
 .gallery img {
   width: 100%;
+  height: auto;
   display: block;
 }
 .hero-image p {

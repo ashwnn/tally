@@ -7,13 +7,16 @@
       name="description"
       content="Tally is a local desktop ledger for importing statements, reviewing transactions, and understanding your spending."
     />
-    <title>Tally - Your money, in focus</title>
+    <title>Tally - Offline desktop finance ledger</title>
     <link rel="icon" href="favicon.png" />
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
     <header class="shell nav">
-      <a class="brand" href="#top"><span class="mark">t</span> tally</a>
+      <a class="brand" href="#top"
+        ><img class="mark" src="favicon.png" alt="" width="34" height="34" />
+        Tally</a
+      >
       <nav aria-label="Main navigation">
         <a href="#features">Features</a><a href="#screens">Screenshots</a
         ><a href="#start">Get started</a
@@ -25,7 +28,7 @@
     <main id="top">
       <section class="hero shell">
         <div class="hero-copy">
-          <h1>Your money,<br /><em>in focus.</em></h1>
+          <h1>From bank statements<br /><em>to a local ledger</em></h1>
           <p class="lead">
             Turn a folder of bank statements into a clearer picture of your
             finances. Tally brings your transactions, spending, and goals
@@ -46,21 +49,20 @@
           </p>
         </div>
         <div class="hero-image">
-          <div class="window-bar">
-            <span></span><span></span><span></span><b>SPENDING OVERVIEW</b>
-          </div>
           <img
             src="screenshots/spending-trends.png"
+            width="1280"
+            height="820"
             alt="Tally spending trends dashboard showing charts and category filters"
             fetchpriority="high"
           />
-          <p>SPENDING OVERVIEW</p>
+          <p>Spending trends · Synthetic demo</p>
         </div>
       </section>
       <section id="features" class="section shell">
         <div class="section-heading">
           <div>
-            <h2>Less sorting.<br /><em>More understanding.</em></h2>
+            <h2>What Tally does</h2>
           </div>
           <p>
             Start with your statements. Tally helps you turn the details into
@@ -69,21 +71,21 @@
         </div>
         <div class="feature-grid">
           <article>
-            <h3>Bring it all together.</h3>
+            <h3>Import and reconcile</h3>
             <p>
               Import supported PDFs and CSVs, reconcile balances, and avoid
               duplicate transactions when statements overlap.
             </p>
           </article>
           <article>
-            <h3>Make it yours.</h3>
+            <h3>Review and categorize</h3>
             <p>
               Review uncertain transactions, create categories and rules, and
               teach local categorization from your corrections.
             </p>
           </article>
           <article>
-            <h3>See the bigger picture.</h3>
+            <h3>Explore your finances</h3>
             <p>
               Explore spending by category or merchant, recurring charges, cash
               flow, burn rate, and net worth goals.
@@ -95,42 +97,45 @@
         <div class="shell section">
           <div class="section-heading">
             <div>
-              <h2>Built for the<br /><em>details that matter.</em></h2>
+              <h2>Inside the app</h2>
             </div>
-            <p>
-              Explore the app using a synthetic demo ledger. No real statement
-              or transaction data is shown.
-            </p>
+            <p>All screenshots use a synthetic demo ledger.</p>
           </div>
           <div class="gallery">
             <figure class="wide">
               <img
                 src="screenshots/burn-and-cash-flow.png"
+                width="1280"
+                height="820"
                 alt="Burn rate dashboard with monthly cash flow and runway"
                 loading="lazy"
               />
               <figcaption>
-                <strong>Understand where the month went.</strong>
+                <strong>Burn rate and cash flow</strong>
               </figcaption>
             </figure>
             <figure>
               <img
                 src="screenshots/review.png"
+                width="1280"
+                height="820"
                 alt="Review queue with transactions grouped by merchant"
                 loading="lazy"
               />
               <figcaption>
-                <strong>Keep categorization in your hands.</strong>
+                <strong>Transaction review</strong>
               </figcaption>
             </figure>
             <figure>
               <img
                 src="screenshots/upload.png"
+                width="1280"
+                height="820"
                 alt="Statement upload dialog with staged files"
                 loading="lazy"
               />
               <figcaption>
-                <strong>Start with the statements you have.</strong>
+                <strong>Statement upload</strong>
               </figcaption>
             </figure>
           </div>
@@ -138,7 +143,7 @@
       </section>
       <section id="start" class="section shell start">
         <div>
-          <h2>Make room for<br /><em>the full picture.</em></h2>
+          <h2>Get started</h2>
           <p>
             Download the Windows build or run Tally from source. Supported
             formats include RBC chequing, savings, and credit card PDFs, plus
@@ -176,11 +181,36 @@
           >
         </div>
       </section>
+      <section id="parsers" class="section shell start">
+        <div>
+          <h2>Add a bank format</h2>
+          <p>
+            Use your coding agent to add a parser for a new statement layout.
+            Give it local sample paths and contribute only synthetic test
+            fixtures.
+          </p>
+        </div>
+        <div class="actions">
+          <a
+            class="button primary"
+            href="https://github.com/ashwnn/tally#add-a-statement-format-with-an-agent"
+            >Copy the agent prompt</a
+          >
+          <a
+            class="button secondary"
+            href="https://github.com/ashwnn/tally/blob/main/CONTRIBUTING.md"
+            >Contributor guide</a
+          >
+        </div>
+      </section>
     </main>
     <footer>
       <div class="shell">
-        <a class="brand" href="#top"><span class="mark">t</span> tally</a>
-        <p>Open source personal finance, on your terms.</p>
+        <a class="brand" href="#top"
+          ><img class="mark" src="favicon.png" alt="" width="34" height="34" />
+          Tally</a
+        >
+        <p>MIT-licensed desktop finance ledger.</p>
         <a href="https://github.com/ashwnn/tally">GitHub &nearr;</a>
       </div>
     </footer>
