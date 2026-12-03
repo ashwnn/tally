@@ -79,6 +79,7 @@ function App() {
                     <nav aria-label="Main navigation">
                         <a href="#features">Features</a>
                         <a href="#screenshots">Screenshots</a>
+                        <a href="./docs.html">Docs</a>
                         <a href="#contribute">Contribute</a>
                     </nav>
                     <Button href={download} size="sm">Download</Button>
@@ -125,7 +126,7 @@ function App() {
                     <a className="brand" href="#top">Tally</a>
                     <nav aria-label="Footer">
                         <a href={repository}>GitHub</a>
-                        <a href={repository + "/blob/main/docs/usage.md"}>Usage guide</a>
+                        <a href="./docs.html">Documentation</a>
                         <a href={download}>Download</a>
                     </nav>
                 </div>

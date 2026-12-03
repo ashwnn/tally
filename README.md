@@ -2,7 +2,7 @@
 
 Tally is a desktop ledger for people who want to work from bank statements they already have. It imports PDF and CSV files, helps you categorize transactions, and shows how spending, cash flow, and net worth change over time. The ledger runs on your computer and requires no Tally account.
 
-[Download for Windows](https://github.com/ashwnn/tally/releases/latest) | [Website and screenshots](https://ashwnn.github.io/tally/) | [Usage guide](docs/usage.md) | [Contributing](CONTRIBUTING.md)
+[Download for Windows](https://github.com/ashwnn/tally/releases/latest) | [Website and screenshots](https://ashwnn.github.io/tally/) | [Online docs](https://ashwnn.github.io/tally/docs.html) | [Contributing](CONTRIBUTING.md)
 
 ## Get started
 
