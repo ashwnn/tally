@@ -1,0 +1,508 @@
+use rusqlite_migration::{Migrations, M};
+
+pub fn migrations() -> Migrations<'static> {
+    Migrations::new(vec![M::up(
+        r#"
+        PRAGMA foreign_keys = ON;
+
+        CREATE TABLE IF NOT EXISTS accounts (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            institution TEXT NOT NULL,
+            type TEXT NOT NULL CHECK (type IN ('chequing', 'savings', 'credit_card', 'charge_card')),
+            last4 TEXT NOT NULL,
+            nickname TEXT NOT NULL,
+            currency TEXT NOT NULL DEFAULT 'CAD',
+            is_asset INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(institution, type, last4)
+        );
+
+        CREATE TABLE IF NOT EXISTS statements (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            file_sha256 TEXT NOT NULL UNIQUE,
+            period_start TEXT NOT NULL,
+            period_end TEXT NOT NULL,
+            opening_cents INTEGER,
+            closing_cents INTEGER,
+            reconciled INTEGER NOT NULL DEFAULT 0,
+            parser_version TEXT NOT NULL,
+            original_filename TEXT NOT NULL,
+            archived_path TEXT,
+            imported_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS categories (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            parent_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+            name TEXT NOT NULL,
+            kind TEXT NOT NULL CHECK (kind IN ('essential', 'discretionary', 'income', 'transfer', 'savings')),
+            UNIQUE(parent_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS merchants (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            canonical_name TEXT NOT NULL UNIQUE,
+            aliases TEXT NOT NULL DEFAULT '[]',
+            default_category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+            embedding BLOB
+        );
+
+        CREATE TABLE IF NOT EXISTS transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+            statement_id INTEGER REFERENCES statements(id) ON DELETE SET NULL,
+            txn_date TEXT NOT NULL,
+            post_date TEXT,
+            amount_cents INTEGER NOT NULL,
+            raw_description TEXT NOT NULL,
+            clean_description TEXT NOT NULL,
+            merchant_id INTEGER REFERENCES merchants(id) ON DELETE SET NULL,
+            category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+            category_source TEXT NOT NULL DEFAULT 'uncategorized',
+            confidence REAL NOT NULL DEFAULT 0.0,
+            transfer_group_id TEXT,
+            fingerprint TEXT NOT NULL UNIQUE,
+            reference TEXT,
+            fx_amount REAL,
+            fx_currency TEXT,
+            source_page INTEGER,
+            source_line INTEGER,
+            is_one_off INTEGER NOT NULL DEFAULT 0,
+            needs_review INTEGER NOT NULL DEFAULT 0,
+            review_reason TEXT,
+            merchant_city TEXT,
+            merchant_province TEXT,
+            merchant_country TEXT,
+            notes TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_transactions_date ON transactions(txn_date);
+        CREATE INDEX IF NOT EXISTS idx_transactions_account ON transactions(account_id);
+        CREATE INDEX IF NOT EXISTS idx_transactions_category ON transactions(category_id);
+        CREATE INDEX IF NOT EXISTS idx_transactions_merchant ON transactions(merchant_id);
+        CREATE INDEX IF NOT EXISTS idx_transactions_transfer ON transactions(transfer_group_id);
+        CREATE INDEX IF NOT EXISTS idx_transactions_review ON transactions(needs_review);
+
+        CREATE TABLE IF NOT EXISTS transaction_splits (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE RESTRICT,
+            amount_cents INTEGER NOT NULL,
+            notes TEXT
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_splits_txn ON transaction_splits(transaction_id);
+
+        CREATE TABLE IF NOT EXISTS rules (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pattern TEXT NOT NULL,
+            match_type TEXT NOT NULL CHECK (match_type IN ('contains', 'regex', 'merchant')),
+            account_filter INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+            amount_min_cents INTEGER,
+            amount_max_cents INTEGER,
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            priority INTEGER NOT NULL DEFAULT 50,
+            created_from TEXT NOT NULL DEFAULT 'system',
+            enabled INTEGER NOT NULL DEFAULT 1
+        );
+
+        CREATE TABLE IF NOT EXISTS manual_assets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            kind TEXT NOT NULL CHECK (kind IN ('investment', 'property', 'vehicle', 'loan', 'other')),
+            is_liability INTEGER NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'CAD',
+            notes TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS balance_snapshots (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            account_id INTEGER REFERENCES accounts(id) ON DELETE CASCADE,
+            manual_asset_id INTEGER REFERENCES manual_assets(id) ON DELETE CASCADE,
+            date TEXT NOT NULL,
+            balance_cents INTEGER NOT NULL,
+            source TEXT NOT NULL CHECK (source IN ('statement', 'manual')),
+            contribution_cents INTEGER,
+            market_change_cents INTEGER,
+            CHECK (
+                (account_id IS NOT NULL AND manual_asset_id IS NULL) OR
+                (account_id IS NULL AND manual_asset_id IS NOT NULL)
+            )
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_snapshots_date ON balance_snapshots(date);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_account ON balance_snapshots(account_id, date);
+        CREATE INDEX IF NOT EXISTS idx_snapshots_manual ON balance_snapshots(manual_asset_id, date);
+
+        CREATE TABLE IF NOT EXISTS goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            target_cents INTEGER NOT NULL,
+            target_date TEXT NOT NULL,
+            monthly_contribution_cents INTEGER NOT NULL DEFAULT 0,
+            assumptions TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS budgets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            month TEXT NOT NULL,
+            limit_cents INTEGER NOT NULL,
+            UNIQUE(category_id, month)
+        );
+
+        CREATE TABLE IF NOT EXISTS recommendations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id INTEGER REFERENCES goals(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            model TEXT NOT NULL,
+            prompt_hash TEXT NOT NULL,
+            text TEXT NOT NULL,
+            inputs TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'verified'
+        );
+
+        CREATE TABLE IF NOT EXISTS audit_log (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            at TEXT NOT NULL,
+            action TEXT NOT NULL,
+            entity TEXT NOT NULL,
+            before TEXT,
+            after TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS app_settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        -- Effective transaction lines: expands splits so analytics & views honor splits seamlessly.
+        CREATE VIEW IF NOT EXISTS v_effective_transactions AS
+        SELECT
+            t.id AS transaction_id,
+            t.account_id,
+            t.txn_date,
+            substr(t.txn_date, 1, 7) AS month,
+            s.category_id AS category_id,
+            s.amount_cents AS amount_cents,
+            t.merchant_id,
+            t.transfer_group_id,
+            t.is_one_off
+        FROM transactions t
+        INNER JOIN transaction_splits s ON s.transaction_id = t.id
+        UNION ALL
+        SELECT
+            t.id AS transaction_id,
+            t.account_id,
+            t.txn_date,
+            substr(t.txn_date, 1, 7) AS month,
+            t.category_id AS category_id,
+            t.amount_cents AS amount_cents,
+            t.merchant_id,
+            t.transfer_group_id,
+            t.is_one_off
+        FROM transactions t
+        WHERE NOT EXISTS (
+            SELECT 1 FROM transaction_splits s WHERE s.transaction_id = t.id
+        );
+
+        -- Monthly totals by category (transfers excluded).
+        CREATE VIEW IF NOT EXISTS v_monthly_category_totals AS
+        SELECT
+            e.month,
+            e.category_id,
+            COALESCE(c.name, 'Uncategorized') AS category_name,
+            COALESCE(c.kind, 'discretionary') AS category_kind,
+            COUNT(*) AS txn_count,
+            SUM(e.amount_cents) AS net_cents,
+            SUM(CASE WHEN e.amount_cents < 0 THEN -e.amount_cents ELSE 0 END) AS spend_cents,
+            SUM(CASE WHEN e.amount_cents > 0 THEN e.amount_cents ELSE 0 END) AS inflow_cents
+        FROM v_effective_transactions e
+        LEFT JOIN categories c ON c.id = e.category_id
+        WHERE e.transfer_group_id IS NULL
+          AND COALESCE(c.kind, 'discretionary') != 'transfer'
+        GROUP BY e.month, e.category_id;
+
+        -- Monthly totals by account.
+        CREATE VIEW IF NOT EXISTS v_monthly_account_totals AS
+        SELECT
+            substr(t.txn_date, 1, 7) AS month,
+            t.account_id,
+            a.nickname AS account_name,
+            a.type AS account_type,
+            COUNT(*) AS txn_count,
+            SUM(t.amount_cents) AS net_cents,
+            SUM(CASE WHEN t.amount_cents < 0 THEN -t.amount_cents ELSE 0 END) AS outflow_cents,
+            SUM(CASE WHEN t.amount_cents > 0 THEN t.amount_cents ELSE 0 END) AS inflow_cents
+        FROM transactions t
+        INNER JOIN accounts a ON a.id = t.account_id
+        GROUP BY substr(t.txn_date, 1, 7), t.account_id;
+
+        -- Monthly cash flow summary (transfers excluded).
+        CREATE VIEW IF NOT EXISTS v_monthly_cash_flow AS
+        SELECT
+            e.month,
+            SUM(CASE
+                WHEN e.amount_cents > 0 AND COALESCE(c.kind, 'income') IN ('income', 'discretionary', 'essential')
+                THEN e.amount_cents ELSE 0 END) AS income_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND COALESCE(c.kind, 'discretionary') IN ('essential', 'discretionary')
+                THEN -e.amount_cents ELSE 0 END) AS spending_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND COALESCE(c.kind, 'discretionary') = 'essential'
+                THEN -e.amount_cents ELSE 0 END) AS essential_spending_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND COALESCE(c.kind, 'discretionary') = 'savings'
+                THEN -e.amount_cents ELSE 0 END) AS savings_contrib_cents
+        FROM v_effective_transactions e
+        LEFT JOIN categories c ON c.id = e.category_id
+        WHERE e.transfer_group_id IS NULL
+          AND COALESCE(c.kind, 'discretionary') != 'transfer'
+        GROUP BY e.month
+        ORDER BY e.month ASC;
+        "#,
+    ),
+    M::up(
+        r#"
+        CREATE TABLE IF NOT EXISTS llm_learning_examples (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            merchant_name TEXT NOT NULL,
+            raw_description TEXT NOT NULL,
+            clean_description TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            predicted_category_id INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+            corrected_category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+            source TEXT NOT NULL DEFAULT 'user',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_llm_learning_merchant ON llm_learning_examples(lower(merchant_name));
+        CREATE INDEX IF NOT EXISTS idx_llm_learning_cat ON llm_learning_examples(corrected_category_id);
+
+        -- Ensure Entertainment > Alcohol & Cannabis exists under Entertainment parent (safe no-op on fresh DB).
+        INSERT OR IGNORE INTO categories (parent_id, name, kind)
+        SELECT id, 'Alcohol & Cannabis', 'discretionary'
+        FROM categories
+        WHERE parent_id IS NULL AND name = 'Entertainment';
+
+        -- Migrate built-in liquor rules from Food > Alcohol to Entertainment > Alcohol & Cannabis (leave user rules untouched).
+        UPDATE rules
+        SET category_id = (
+            SELECT c.id
+            FROM categories c
+            INNER JOIN categories p ON p.id = c.parent_id
+            WHERE p.parent_id IS NULL AND p.name = 'Entertainment' AND c.name = 'Alcohol & Cannabis'
+            LIMIT 1
+        )
+        WHERE created_from = 'builtin'
+          AND category_id IN (
+              SELECT c.id
+              FROM categories c
+              INNER JOIN categories p ON p.id = c.parent_id
+              WHERE p.parent_id IS NULL AND p.name = 'Food' AND c.name = 'Alcohol'
+          )
+          AND EXISTS (
+              SELECT 1
+              FROM categories c
+              INNER JOIN categories p ON p.id = c.parent_id
+              WHERE p.parent_id IS NULL AND p.name = 'Entertainment' AND c.name = 'Alcohol & Cannabis'
+          );
+
+        -- Idempotently insert expanded built-in rules (only when target category exists and no matching pattern+match_type exists).
+        WITH expanded(pattern, match_type, parent_name, child_name, priority) AS (
+            VALUES
+                -- Entertainment > Alcohol & Cannabis
+                ('BC LIQUOR', 'contains', 'Entertainment', 'Alcohol & Cannabis', 40),
+                ('BCLDB', 'contains', 'Entertainment', 'Alcohol & Cannabis', 40),
+                ('LIQUOR STORE', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('LIQUOR DEPOT', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('LIQUOR BARN', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('EVERYTHING WINE', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('WINE & BEYOND', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('LCBO', 'contains', 'Entertainment', 'Alcohol & Cannabis', 40),
+                ('THE BEER STORE', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('SAQ', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('NSLC', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('CANNABIS', 'contains', 'Entertainment', 'Alcohol & Cannabis', 39),
+                ('BC CANNABIS', 'contains', 'Entertainment', 'Alcohol & Cannabis', 40),
+                ('OCS', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('SQDC', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('CANNA CABANA', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('VALUE BUDS', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('TOKYO SMOKE', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('SPIRITLEAF', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('FIRE & FLOWER', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                ('DISPENSARY', 'contains', 'Entertainment', 'Alcohol & Cannabis', 38),
+                -- Food > Restaurants
+                ('EARLS', 'contains', 'Food', 'Restaurants', 36),
+                ('CACTUS CLUB', 'contains', 'Food', 'Restaurants', 36),
+                ('WHITE SPOT', 'contains', 'Food', 'Restaurants', 36),
+                ('BOSTON PIZZA', 'contains', 'Food', 'Restaurants', 36),
+                ('NANDO', 'contains', 'Food', 'Restaurants', 36),
+                ('NOODLE', 'contains', 'Food', 'Restaurants', 33),
+                ('NOODE', 'contains', 'Food', 'Restaurants', 33),
+                ('SUSHI', 'contains', 'Food', 'Restaurants', 33),
+                ('RAMEN', 'contains', 'Food', 'Restaurants', 33),
+                ('PHO ', 'contains', 'Food', 'Restaurants', 33),
+                ('PIZZA', 'contains', 'Food', 'Restaurants', 32),
+                ('BISTRO', 'contains', 'Food', 'Restaurants', 33),
+                ('TRATTORIA', 'contains', 'Food', 'Restaurants', 33),
+                ('OSTERIA', 'contains', 'Food', 'Restaurants', 33),
+                ('STEAKHOUSE', 'contains', 'Food', 'Restaurants', 33),
+                ('STEAK HOUSE', 'contains', 'Food', 'Restaurants', 33),
+                ('IZAKAYA', 'contains', 'Food', 'Restaurants', 33),
+                ('SHAWARMA', 'contains', 'Food', 'Restaurants', 33),
+                ('DONAIR', 'contains', 'Food', 'Restaurants', 33),
+                ('TAQUERIA', 'contains', 'Food', 'Restaurants', 33),
+                ('TACOS', 'contains', 'Food', 'Restaurants', 33),
+                ('DIM SUM', 'contains', 'Food', 'Restaurants', 33),
+                ('DUMPLING', 'contains', 'Food', 'Restaurants', 33),
+                ('HOTPOT', 'contains', 'Food', 'Restaurants', 33),
+                ('HOT POT', 'contains', 'Food', 'Restaurants', 33),
+                ('CURRY', 'contains', 'Food', 'Restaurants', 33),
+                ('RESTAURANT', 'contains', 'Food', 'Restaurants', 33),
+                ('EATERY', 'contains', 'Food', 'Restaurants', 33),
+                ('DINER', 'contains', 'Food', 'Restaurants', 33),
+                ('CANTINA', 'contains', 'Food', 'Restaurants', 33),
+                ('BRASSERIE', 'contains', 'Food', 'Restaurants', 33),
+                ('POKE ', 'contains', 'Food', 'Restaurants', 33),
+                -- Food > Fast Food & Delivery
+                ('SUBWAY', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('A&W', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('WENDY', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('POPEYES', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('KFC', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('CHIPOTLE', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('DOMINO', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('PANAGO', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('FIVE GUYS', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('DAIRY QUEEN', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('BURGER KING', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('TACO BELL', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('HARVEY''S', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('MARY BROWN', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                ('CHICK-FIL-A', 'contains', 'Food', 'Fast Food & Delivery', 38),
+                -- Food > Coffee & Cafes
+                ('SECOND CUP', 'contains', 'Food', 'Coffee & Cafes', 36),
+                ('BLENZ', 'contains', 'Food', 'Coffee & Cafes', 36),
+                ('WAVES COFFEE', 'contains', 'Food', 'Coffee & Cafes', 36),
+                ('CHATIME', 'contains', 'Food', 'Coffee & Cafes', 36),
+                ('GONG CHA', 'contains', 'Food', 'Coffee & Cafes', 36),
+                ('CAFE', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('COFFEE', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('ESPRESSO', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('ROASTERY', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('ROASTERS', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('BAKERY', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('PATISSERIE', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('BOBA', 'contains', 'Food', 'Coffee & Cafes', 32),
+                ('BUBBLE TEA', 'contains', 'Food', 'Coffee & Cafes', 32),
+                -- Food > Groceries
+                ('LOBLAWS', 'contains', 'Food', 'Groceries', 38),
+                ('SOBEYS', 'contains', 'Food', 'Groceries', 38),
+                ('METRO GROCERY', 'contains', 'Food', 'Groceries', 38),
+                ('IGA ', 'contains', 'Food', 'Groceries', 38),
+                ('FARM BOY', 'contains', 'Food', 'Groceries', 38),
+                ('FORTINOS', 'contains', 'Food', 'Groceries', 38),
+                ('ZEHRS', 'contains', 'Food', 'Groceries', 38),
+                ('LONGOS', 'contains', 'Food', 'Groceries', 38),
+                ('URBAN FARE', 'contains', 'Food', 'Groceries', 38),
+                ('CHOICES MARKET', 'contains', 'Food', 'Groceries', 38),
+                ('NESTER''S', 'contains', 'Food', 'Groceries', 38),
+                ('THRIFTY FOODS', 'contains', 'Food', 'Groceries', 38),
+                ('H-MART', 'contains', 'Food', 'Groceries', 38),
+                ('H MART', 'contains', 'Food', 'Groceries', 38),
+                ('PAT MART', 'contains', 'Food', 'Groceries', 38),
+                ('KIM''S MART', 'contains', 'Food', 'Groceries', 38),
+                ('PRICE SMART', 'contains', 'Food', 'Groceries', 38),
+                ('SUPERMARKET', 'contains', 'Food', 'Groceries', 33),
+                ('GROCERY', 'contains', 'Food', 'Groceries', 33),
+                -- Transportation > Gas & Parking
+                ('SHELL', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('ESSO', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('CHEVRON', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('PETRO-CANADA', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('PETRO CANADA', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('HUSKY', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('MOBIL', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('CO-OP GAS', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('ULTRAMAR', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('IMPARK', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('EASYPARK', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('INDIGO PARK', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('PAYBYPHONE', 'contains', 'Transportation', 'Gas & Parking', 36),
+                ('PARKING', 'contains', 'Transportation', 'Gas & Parking', 33),
+                ('PARKADE', 'contains', 'Transportation', 'Gas & Parking', 33),
+                -- Entertainment > Events & Recreation
+                ('CINEPLEX', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('LANDMARK CINEMA', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('TICKETMASTER', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('STUBHUB', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('STEAM', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('PLAYSTATION', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('XBOX', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('NINTENDO', 'contains', 'Entertainment', 'Events & Recreation', 36),
+                ('CINEMA', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                ('THEATRE', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                ('BOWLING', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                ('ARCADE', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                ('ESCAPE ROOM', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                ('MUSEUM', 'contains', 'Entertainment', 'Events & Recreation', 33),
+                -- Health > Fitness & Wellness
+                ('GOODLIFE', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('ANYTIME FITNESS', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('PLANET FITNESS', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('EQUINOX', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('YMCA', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('CLUB16', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('STEVE NASH', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('FITNESS WORLD', 'contains', 'Health', 'Fitness & Wellness', 36),
+                ('CROSSFIT', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('PILATES', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('YOGA', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('PHYSIO', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('DENTAL', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('DENTIST', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('OPTOMETR', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('CLINIC', 'contains', 'Health', 'Fitness & Wellness', 33),
+                ('CHIROPRACT', 'contains', 'Health', 'Fitness & Wellness', 33),
+                -- Travel > Flights & Hotels
+                ('AIR CANADA', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('WESTJET', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('PORTER AIR', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('FLAIR AIR', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('DELTA AIR', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('UNITED AIR', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('AIRBNB', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('MARRIOTT', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('HILTON', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('HYATT', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('EXPEDIA', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('BOOKING.COM', 'contains', 'Travel', 'Flights & Hotels', 36),
+                ('HOTELS.COM', 'contains', 'Travel', 'Flights & Hotels', 36),
+                -- Shopping > Electronics
+                ('BEST BUY', 'contains', 'Shopping', 'Electronics', 36),
+                ('MEMORY EXPRESS', 'contains', 'Shopping', 'Electronics', 36),
+                ('CANADA COMPUTERS', 'contains', 'Shopping', 'Electronics', 36),
+                ('APPLE STORE', 'contains', 'Shopping', 'Electronics', 36),
+                ('MICROSOFT STORE', 'contains', 'Shopping', 'Electronics', 36),
+                -- Shopping > Personal Care
+                ('SEPHORA', 'contains', 'Shopping', 'Personal Care', 36),
+                ('BARBER', 'contains', 'Shopping', 'Personal Care', 33),
+                ('SALON', 'contains', 'Shopping', 'Personal Care', 33),
+                ('HAIRCUT', 'contains', 'Shopping', 'Personal Care', 33),
+                ('SPA ', 'contains', 'Shopping', 'Personal Care', 33)
+        )
+        INSERT INTO rules (pattern, match_type, category_id, priority, created_from, enabled)
+        SELECT e.pattern, e.match_type, c.id, e.priority, 'builtin', 1
+        FROM expanded e
+        INNER JOIN categories p ON p.parent_id IS NULL AND p.name = e.parent_name
+        INNER JOIN categories c ON c.parent_id = p.id AND c.name = e.child_name
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rules r
+            WHERE lower(r.pattern) = lower(e.pattern) AND r.match_type = e.match_type
+        );
+        "#,
+    )])
+}

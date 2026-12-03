@@ -1,0 +1,17 @@
+/target
+/local-statements/
+**/*.rs.bk
+*.db
+*.db-wal
+*.db-shm
+*.enc
+.env
+.DS_Store
+Thumbs.db
+.tally-data/
+.spender-data/
+.local-finance-data/
+*.gguf
+*.bin
+*.key
+.vault.key

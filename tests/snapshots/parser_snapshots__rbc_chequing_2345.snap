@@ -1,0 +1,71 @@
+---
+source: tests/parser_snapshots.rs
+expression: result
+---
+parser_name: rbc_chequing
+parser_version: 1.0.0
+account:
+  institution: RBC
+  account_type: chequing
+  last4: "2345"
+  currency: CAD
+period_start: 2020-03-03
+period_end: 2020-04-03
+opening_cents: 200000
+closing_cents: 424600
+reconciled: true
+reconciliation_diff_cents: 0
+transactions:
+  - txn_date: 2020-03-15
+    post_date: ~
+    amount_cents: 300000
+    raw_description: Payroll Deposit ACME CORP BIWEEKLY
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 8
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2020-03-15
+    post_date: ~
+    amount_cents: -50000
+    raw_description: Online Banking Payment AMEX
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 10
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2020-03-24
+    post_date: ~
+    amount_cents: -25000
+    raw_description: Find & Save to Savings
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 11
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2020-04-03
+    post_date: ~
+    amount_cents: -400
+    raw_description: Monthly Fee
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 12
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+warnings: []

@@ -1,0 +1,188 @@
+---
+source: tests/parser_snapshots.rs
+expression: result
+---
+parser_name: amex_csv
+parser_version: 1.0.0
+account:
+  institution: Amex
+  account_type: charge_card
+  last4: AMEX
+  currency: CAD
+period_start: 2025-06-05
+period_end: 2025-06-27
+opening_cents: ~
+closing_cents: ~
+reconciled: true
+reconciliation_diff_cents: ~
+transactions:
+  - txn_date: 2025-06-05
+    post_date: 2025-06-06
+    amount_cents: -3142
+    raw_description: DOORDASH EXAMPLE KITCHEN TORONT
+    reference: "320251610000001001"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 2
+    merchant_hint: DOORDASH EXAMPLE KITCHEN
+    merchant_city: VANCOUVER
+    merchant_province: BC
+    merchant_country: CANADA
+  - txn_date: 2025-06-06
+    post_date: 2025-06-07
+    amount_cents: -2218
+    raw_description: TST-EXAMPLE BISTRO
+    reference: "320251610000001002"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 3
+    merchant_hint: TST-EXAMPLE BISTRO
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-10
+    post_date: 2025-06-11
+    amount_cents: -1875
+    raw_description: AMAZON MARKETPLACE
+    reference: "320251610000001003"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 4
+    merchant_hint: AMAZON MARKETPLACE
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-12
+    post_date: 2025-06-13
+    amount_cents: -1999
+    raw_description: GNC
+    reference: "320251610000001004"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 5
+    merchant_hint: GNC
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-12
+    post_date: 2025-06-13
+    amount_cents: -1999
+    raw_description: GNC
+    reference: "320251610000001005"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 6
+    merchant_hint: GNC
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-16
+    post_date: 2025-06-17
+    amount_cents: -3456
+    raw_description: BC LIQUOR STORE
+    reference: "320251610000001006"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 7
+    merchant_hint: BC LIQUOR STORE
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-17
+    post_date: 2025-06-18
+    amount_cents: -1242
+    raw_description: BC LIQUOR STORE
+    reference: "320251610000001007"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 8
+    merchant_hint: BC LIQUOR STORE
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-18
+    post_date: 2025-06-19
+    amount_cents: -900
+    raw_description: AMERICAN EXPRESS
+    reference: "320251610000001008"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 9
+    merchant_hint: AMERICAN EXPRESS
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-21
+    post_date: 2025-06-22
+    amount_cents: -1644
+    raw_description: UBER TRIP
+    reference: "320251610000001009"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 10
+    merchant_hint: UBER TRIP
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-22
+    post_date: 2025-06-23
+    amount_cents: -2950
+    raw_description: H&M
+    reference: "320251610000001010"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 11
+    merchant_hint: H&M
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-23
+    post_date: 2025-06-24
+    amount_cents: -872
+    raw_description: "MCDONALD'S"
+    reference: "320251610000001011"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 12
+    merchant_hint: "MCDONALD'S"
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2025-06-24
+    post_date: 2025-06-25
+    amount_cents: -2880
+    raw_description: OPENAI
+    reference: "320251610000001012"
+    fx_amount: 20
+    fx_currency: USD
+    source_page: ~
+    source_line: 13
+    merchant_hint: OPENAI
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: UNITED STATES
+  - txn_date: 2025-06-27
+    post_date: 2025-06-28
+    amount_cents: 50000
+    raw_description: PAYMENT RECEIVED - THANK YOU
+    reference: "320251610000001013"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: ~
+    source_line: 14
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+warnings: []

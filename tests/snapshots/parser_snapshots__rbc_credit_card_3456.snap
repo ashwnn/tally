@@ -1,0 +1,58 @@
+---
+source: tests/parser_snapshots.rs
+expression: result
+---
+parser_name: rbc_credit_card
+parser_version: 1.0.0
+account:
+  institution: RBC
+  account_type: credit_card
+  last4: "3456"
+  currency: CAD
+period_start: 2021-12-15
+period_end: 2022-01-14
+opening_cents: 40000
+closing_cents: 17549
+reconciled: true
+reconciliation_diff_cents: 0
+transactions:
+  - txn_date: 2021-12-20
+    post_date: 2021-12-21
+    amount_cents: -12549
+    raw_description: "SAVE-ON-FOODS #987 BURNABY BC"
+    reference: "74512345678901234567890"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 7
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2021-12-28
+    post_date: 2021-12-29
+    amount_cents: 40000
+    raw_description: PAYMENT - THANK YOU / PAIEMENT - MERCI
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 9
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2022-01-05
+    post_date: 2022-01-06
+    amount_cents: -5000
+    raw_description: TRANSLINK COMPASS VANCOUVER BC
+    reference: "74599999999999999999991"
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 10
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+warnings: []
