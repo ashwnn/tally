@@ -1,34 +1,37 @@
 # Tally
 
-Tally is a desktop ledger for people who want to work from bank statements they already have. It imports PDF and CSV files, helps you categorize transactions, and shows how spending, cash flow, and net worth change over time. The ledger runs on your computer and requires no Tally account.
+Tally is an open-source desktop ledger for importing bank statements, reviewing transactions, and exploring your finances locally.
 
-[Download for Windows](https://github.com/ashwnn/tally/releases/latest) | [Website and screenshots](https://ashwnn.github.io/tally/) | [Online docs](https://ashwnn.github.io/tally/docs.html) | [Contributing](CONTRIBUTING.md)
+[Download for Windows](https://github.com/ashwnn/tally/releases/latest) | [Website and screenshots](https://ashwnn.github.io/tally/) | [Documentation](https://ashwnn.github.io/tally/docs.html) | [Contributing](CONTRIBUTING.md)
 
 ## Get started
 
-1. Download and extract the Windows x64 ZIP from [Releases](https://github.com/ashwnn/tally/releases/latest), then open `tally.exe`.
-2. Drag statements into Tally. Check the detected account and the reconciliation result.
-3. Open **Review Queue** to categorize uncertain transactions, then use **Spending** or **Burn & Cash Flow** to explore the ledger.
+1. Download the Windows x64 ZIP from [Releases](https://github.com/ashwnn/tally/releases/latest), extract it, and open `tally.exe`.
+2. Drag your statements into Tally. Confirm the account and check the import results.
+3. Use **Review Queue** to categorize uncertain transactions, then explore **Spending** and **Burn & Cash Flow**.
 
-### Supported statement formats
+## Features
+
+- Import supported statements, reconcile balances, and skip duplicate transactions.
+- Search and create categories, set merchant rules, and teach categorization from corrections.
+- Explore spending by month, category, or merchant, and identify recurring charges.
+- Track cash flow, burn rate, runway, and progress toward a net worth goal.
+- Use the CLI, encrypted backups, or the local MCP server alongside the desktop app.
+
+Tally stores the ledger on your computer and does not require a Tally account. See the [documentation](https://ashwnn.github.io/tally/docs.html) for setup, backups, and integrations.
+
+## Supported statements
 
 | Institution | Format |
 | --- | --- |
-| RBC | Chequing, savings, Visa, and Mastercard statements in PDF |
-| Amex Canada | Transaction exports in CSV |
+| RBC | Chequing, savings, Visa, and Mastercard PDFs |
+| Amex Canada | Transaction CSV exports |
 
-Parsed statements can include posting dates, references, and foreign-currency details where the source provides them. The importer skips duplicate transactions from overlapping statements and asks for confirmation when format detection is ambiguous.
-
-## What you can do
-
-- **Review and categorize.** Search or create categories, set merchant rules, and teach Tally from your corrections.
-- **Explore spending.** Compare months, drill into categories and merchants, and find recurring charges.
-- **Track cash flow and goals.** See burn rate, savings, runway, and projections toward a net worth goal.
-- **Use the ledger with other local tools.** Tally includes a CLI, encrypted backup and restore, and a local MCP server. See the [usage guide](docs/usage.md).
+The importer detects formats from statement content and asks for confirmation when detection is uncertain. Review the transaction count, details, and reconciliation result when importing a new layout.
 
 ## Add a statement format with an agent
 
-Clone the repo, open it in your coding agent, and paste the prompt below. Replace the placeholders with the bank, format, and local sample paths. Keep real statements outside the checkout or in the ignored `local-statements/` directory.
+Clone Tally and open it in your coding agent. Keep real statements outside the checkout or in the ignored `local-statements/` directory, then paste this prompt with your bank and local file paths.
 
 ```text
 Add or fix a Tally parser for [bank, account type, and PDF or CSV format].
@@ -38,14 +41,14 @@ period, balances, and all transaction rows against the local samples,
 including amount signs, dates, references, and FX where present.
 Add synthetic regression fixtures and run cargo test --locked. Keep real
 statements and personal details out of the diff, snapshots, logs, and PR.
-Report the detection and reconciliation results and prepare a pull request.
+Report detection and reconciliation results and prepare a pull request.
 ```
 
-Review the parser and test results before submitting the PR. See the [contributor guide](CONTRIBUTING.md) for the registration and fixture conventions.
+Review the changes before submitting. The [contributor guide](CONTRIBUTING.md) explains registration, testing, and release procedures.
 
 ## Build from source
 
-With stable Rust and native build tools installed:
+Install stable Rust and your platform's native build tools, then run:
 
 ```sh
 git clone https://github.com/ashwnn/tally.git
@@ -53,6 +56,6 @@ cd tally
 cargo run --locked --release -- gui
 ```
 
-Run `cargo test --locked` to check the Rust project. The [usage guide](docs/usage.md) covers optional PDFium and local AI setup.
+Run `cargo test --locked` to test the Rust project. The [usage guide](docs/usage.md) covers the CLI, optional PDFium, local AI, and MCP setup.
 
 [MIT license](LICENSE)
