@@ -14,3 +14,7 @@
 Fork the repository, create a branch, and open a pull request against the default branch. In the description include the institution, supported layout, detection markers, synthetic coverage, and local validation results. Keep original statements and transaction details out of pull requests, screenshots, snapshots, and logs.
 
 Start with the copy-paste prompt in the [README](README.md#add-a-statement-format-with-an-agent) and give your coding agent local paths to samples. Have it use synthetic public tests and report coverage, counts, reconciliation, and known layout limits without copying personal statement content into the contribution.
+
+## Publish a release
+
+Update the package version in `Cargo.toml`, run `cargo check` to refresh `Cargo.lock`, and merge both files into `main`. The Release workflow tests the project, builds the Windows x64 ZIP, and publishes it with generated release notes and a SHA-256 checksum. Versions already released are skipped. Maintainers can also run the workflow manually from `main` to retry an unpublished version.
