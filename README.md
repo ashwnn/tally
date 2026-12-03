@@ -1,64 +1,52 @@
 # Tally
 
-Tally is an offline desktop ledger for making sense of your bank statements. Import a folder of statements, review the transactions Tally couldn't categorize confidently, and see where your money went across accounts.
+A local desktop ledger for turning bank statements into a clearer view of your finances. Import statements, review transactions, and explore your spending without creating an account or uploading your ledger to a hosted service.
 
-## What you can do
+[Website and screenshots](https://ashwnn.github.io/tally/) | [Download for Windows](https://github.com/ashwnn/tally/releases/latest) | [Usage reference](docs/usage.md) | [Contributing](CONTRIBUTING.md)
 
-- **Import and reconcile statements.** Drag in PDFs or CSVs, check that transactions reconcile to the statement balances, and skip duplicates when imports overlap.
-- **Categorize spending.** Search or create categories in Review, teach Tally from your corrections, and create rules for repeat merchants. Automatic categorization can run locally without an external model.
-- **Explore your finances.** Break spending down by category or merchant, spot recurring charges, compare monthly cash flow and burn rate, and project progress toward a net worth goal.
-- **Work with your ledger locally.** Use the desktop UI or CLI, or connect an MCP client to the local ledger.
+## What Tally does
 
-| Institution | Supported statements |
+- **Import and reconcile:** Bring in supported PDF and CSV statements, check balances, and skip duplicate transactions from overlapping imports.
+- **Review and categorize:** Search or create categories, set merchant rules, and correct uncertain transactions. Tally can learn from your corrections using an in-process model.
+- **Explore your finances:** See spending by category or merchant, recurring charges, monthly cash flow, burn rate, and projections toward a net worth goal.
+- **Use your own tools:** Work in the desktop app, use the CLI, or connect an MCP client to your local ledger. Optional local AI backends are documented in the [usage reference](docs/usage.md).
+
+## Supported statements
+
+| Institution | Format |
 | --- | --- |
-| RBC | Chequing and savings PDFs, Visa and Mastercard PDFs |
+| RBC | Chequing and savings PDFs; Visa and Mastercard PDFs |
 | Amex Canada | Transaction CSV exports |
 
-## Screenshots
+Statement layouts can change. Review imported rows and reconciliation results, especially when importing a new layout. To add another format, see [Add a statement format with an agent](#add-a-statement-format-with-an-agent).
 
-All screenshots use a synthetic demo ledger.
+## Get started
 
-<details>
-<summary>Spending trends</summary>
+### Windows download
 
-![Tally spending trends with monthly spending charts and category filters](docs/screenshots/spending-trends.png)
+1. Download the Windows ZIP from [Releases](https://github.com/ashwnn/tally/releases/latest) and extract it.
+2. Run `tally.exe`, then select statements to import.
+3. Check the import results, review uncertain transactions, and explore your ledger.
 
-</details>
+The release includes a SHA-256 checksum file. PDFium is optional; Tally falls back to its built-in PDF extractor when the library is unavailable. See the [usage reference](docs/usage.md) for optional PDFium setup.
 
-<details>
-<summary>Burn rate and cash flow</summary>
+### Build from source
 
-![Tally burn rate dashboard with monthly cash flow and runway](docs/screenshots/burn-and-cash-flow.png)
-
-</details>
-
-<details>
-<summary>Transaction review</summary>
-
-![Tally review queue with transactions grouped by merchant](docs/screenshots/review.png)
-
-</details>
-
-<details>
-<summary>Statement upload</summary>
-
-![Tally upload dialog showing staged statement files and import options](docs/screenshots/upload.png)
-
-</details>
-
-## Run locally
-
-Install stable Rust and the native build tools for your operating system. From the repository root, run:
+Install stable Rust and your operating system's native build tools, then run:
 
 ```sh
 cargo run --locked --release -- gui
 ```
 
-See the [usage reference](docs/usage.md) for CLI commands, local AI, and MCP setup.
+To run tests, use `cargo test --locked`. The [usage reference](docs/usage.md) covers the CLI, MCP configuration, local AI, and backups.
+
+## Local data and backups
+
+Tally stores its ledger locally. Optional AI services run locally as described in the usage guide. Keep your statement files and backups private, and make a separate backup before changing or moving your data. The CLI supports encrypted backups and restoration; see [usage](docs/usage.md#cli-commands).
 
 ## Contribute
 
-Run `cargo test --locked` before opening a pull request. The [contributor guide](CONTRIBUTING.md) covers parser registration, synthetic fixtures, and local verification.
+Contributions are welcome. Read the [contributor guide](CONTRIBUTING.md) for parser registration, synthetic fixtures, and verification. Run `cargo test --locked` before opening a pull request. Screenshots on the [website](https://ashwnn.github.io/tally/) use a synthetic demo ledger.
 
 ## Add a statement format with an agent
 
@@ -77,4 +65,4 @@ Keep my original files and personal statement details out of the diff, tests,
 snapshots, logs, and PR text. Report detection and reconciliation results.
 ```
 
-[Contributor guide](CONTRIBUTING.md) · [MIT license](LICENSE)
+[Contributor guide](CONTRIBUTING.md) | [MIT license](LICENSE)

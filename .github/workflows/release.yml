@@ -1,0 +1,57 @@
+name: Release
+on:
+  push:
+    branches: [main]
+    paths: ['Cargo.toml', '.github/workflows/release.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check release version
+        id: version
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          if ($version -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') { throw "Invalid package version" }
+          $tag = "v$version"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          gh release view $tag --repo $env:GITHUB_REPOSITORY 2>$null
+          if ($LASTEXITCODE -eq 0) { "exists=true" >> $env:GITHUB_OUTPUT } else {
+            # Fail if the tag already exists without a release, avoiding accidental retagging.
+            git ls-remote --exit-code --tags origin "refs/tags/$tag" | Out-Null
+            if ($LASTEXITCODE -eq 0) { throw "Tag $tag already exists without a release" }
+            "exists=false" >> $env:GITHUB_OUTPUT
+          }
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.version.outputs.exists == 'false'
+      - name: Test
+        if: steps.version.outputs.exists == 'false'
+        run: cargo test --locked
+      - name: Build
+        if: steps.version.outputs.exists == 'false'
+        run: cargo build --locked --release
+      - name: Package and publish
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          New-Item -ItemType Directory -Path package | Out-Null
+          Copy-Item target/release/tally.exe, README.md, LICENSE package/
+          $archive = "tally-$env:RELEASE_TAG-windows-x86_64.zip"
+          Compress-Archive -Path package/* -DestinationPath $archive
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLower()
+          "$hash  $archive" | Set-Content -Encoding ascii SHA256SUMS.txt
+          gh release create $env:RELEASE_TAG $archive SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
