@@ -1,0 +1,710 @@
+use crate::categorize::CascadeStats;
+use crate::import::all_parsers;
+use crate::import::pipeline::{ImportOutcome, ImportSummary};
+use crate::models::{format_cents, Account};
+use crate::ui::theme::{
+    section_card, section_heading, semantic_color, status_badge, subtle_text_color, ACCENT_BLUE,
+    INCOME_GREEN, SPEND_RED, WARN_AMBER,
+};
+use crate::ui::FinanceApp;
+use crate::{import_and_categorize_file, BatchFileRequest};
+use egui::{Color32, RichText, Stroke, Ui, Vec2};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone)]
+pub struct ImportLogEntry {
+    pub path: PathBuf,
+    pub filename: String,
+    pub status: ImportEntryStatus,
+}
+
+#[derive(Debug, Clone)]
+pub enum ImportEntryStatus {
+    Imported {
+        summary: ImportSummary,
+        cascade: Option<CascadeStats>,
+    },
+    SkippedDuplicate {
+        sha256: String,
+        statement_id: i64,
+    },
+    NeedsConfirmation {
+        candidates: Vec<(String, f32)>,
+        selected_parser: String,
+        selected_account_id: Option<i64>,
+    },
+    Error(String),
+}
+
+pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
+    section_heading(
+        ui,
+        "Import Statements",
+        "Drop RBC (Savings, Chequing, Visa/Mastercard) PDFs or Amex Canada CSV exports anywhere in the window. Files are hashed, reconciled, deduplicated, and archived locally.",
+    );
+
+    let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
+    let bg_busy = app.is_background_busy();
+    let dark = ui.visuals().dark_mode;
+    let subtle = subtle_text_color(dark);
+    let accent_blue = semantic_color(ACCENT_BLUE, dark);
+    let warn_amber = semantic_color(WARN_AMBER, dark);
+    let spend_red = semantic_color(SPEND_RED, dark);
+
+    egui::ScrollArea::vertical()
+        .id_salt("import_screen_main_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            // Drop zone card
+            let drop_fill = if hovering {
+                Color32::from_rgba_unmultiplied(79, 156, 249, 40)
+            } else if dark {
+                Color32::from_rgb(23, 28, 38)
+            } else {
+                Color32::from_rgb(242, 246, 252)
+            };
+            let drop_stroke_w = if hovering { 2.0_f32 } else { 1.5_f32 };
+            let drop_stroke = if hovering {
+                Stroke::new(drop_stroke_w, accent_blue)
+            } else if dark {
+                Stroke::new(drop_stroke_w, Color32::from_rgb(70, 82, 104))
+            } else {
+                Stroke::new(drop_stroke_w, Color32::from_rgb(186, 198, 218))
+            };
+
+            let avail_w = ui.available_width();
+            egui::Frame::new()
+                .fill(drop_fill)
+                .stroke(drop_stroke)
+                .corner_radius(10.0)
+                .inner_margin(egui::Margin::symmetric(24, 22))
+                .show(ui, |ui| {
+                    ui.set_min_width((avail_w - 48.0 - drop_stroke_w * 2.0).floor().max(0.0));
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new(if hovering {
+                                "Release files to open the Upload Dialog"
+                            } else {
+                                "Drag & Drop PDF or CSV Statements Anywhere"
+                            })
+                            .size(16.0)
+                            .strong(),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            RichText::new(
+                                "Supported: RBC Savings PDF • RBC Chequing PDF • RBC Visa/Mastercard PDF • Amex Canada CSV",
+                            )
+                            .size(12.0)
+                            .color(subtle),
+                        );
+                        ui.add_space(10.0);
+
+                        if ui
+                            .add_sized(
+                                Vec2::new(200.0, 32.0),
+                                egui::Button::new(
+                                    RichText::new("Choose Statement Files…")
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(accent_blue),
+                            )
+                            .clicked()
+                        {
+                            if let Some(files) = rfd::FileDialog::new()
+                                .add_filter("Statements", &["pdf", "csv"])
+                                .pick_files()
+                            {
+                                app.open_upload_dialog(files);
+                            }
+                        }
+
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            &mut app.use_ollama_on_import,
+                            "Categorize with local AI (llama.cpp / Ollama / in-app model) on import",
+                        );
+                    });
+                });
+
+            ui.add_space(14.0);
+
+            // Recent session import results
+            if !app.import_log.is_empty() {
+                let mut clear_log = false;
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "Import Results (This Session — {})",
+                            app.import_log.len()
+                        ))
+                        .size(15.0)
+                        .strong(),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.small_button("Clear Session Log").clicked() {
+                            clear_log = true;
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+
+                // Digestible summary banner when 10+ files were imported in this session
+                if app.import_log.len() >= 10 {
+                    let session_summary = summarize_session_log(&app.import_log);
+                    let banner_fill = if dark {
+                        Color32::from_rgb(24, 34, 52)
+                    } else {
+                        Color32::from_rgb(235, 243, 255)
+                    };
+                    let banner_w = ui.available_width();
+                    egui::Frame::new()
+                        .fill(banner_fill)
+                        .stroke(Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(
+                                accent_blue.r(),
+                                accent_blue.g(),
+                                accent_blue.b(),
+                                120,
+                            ),
+                        ))
+                        .corner_radius(8.0)
+                        .inner_margin(egui::Margin::symmetric(14, 10))
+                        .show(ui, |ui| {
+                            ui.set_min_width((banner_w - 28.0 - 2.0).floor().max(0.0));
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "Session: {} files — {} imported, {} duplicates, {} errors",
+                                        session_summary.total_files,
+                                        session_summary.imported_files,
+                                        session_summary.duplicate_files,
+                                        session_summary.error_files,
+                                    ))
+                                    .strong(),
+                                );
+                                if session_summary.needs_confirmation > 0 {
+                                    status_badge(
+                                        ui,
+                                        &format!(
+                                            "{} NEED CONFIRMATION",
+                                            session_summary.needs_confirmation
+                                        ),
+                                        WARN_AMBER,
+                                    );
+                                }
+                                if session_summary.total_inserted_txns > 0 {
+                                    status_badge(
+                                        ui,
+                                        &format!("{} NEW TXNS", session_summary.total_inserted_txns),
+                                        INCOME_GREEN,
+                                    );
+                                }
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+
+                // Latest batch categorization cascade summary (for multi-file background batches)
+                if let Some(ref batch_cascade) = app.last_batch_cascade {
+                    if app.import_log.len() > 1 && batch_cascade.total > 0 {
+                        ui.label(
+                            RichText::new(format!(
+                                "Latest Batch Cascade ({} txns): {}",
+                                batch_cascade.total,
+                                format_cascade_breakdown(batch_cascade)
+                            ))
+                            .size(12.0)
+                            .color(accent_blue),
+                        );
+                        ui.add_space(4.0);
+                    }
+                }
+
+                let accounts: Vec<Account> = app.db.list_accounts().unwrap_or_default();
+                let parser_names: Vec<String> =
+                    all_parsers().iter().map(|p| p.name().to_string()).collect();
+                let mut retry_action: Option<(usize, PathBuf, String, Option<i64>)> = None;
+
+                for (idx, entry) in app.import_log.iter_mut().enumerate() {
+                    let card_w = ui.available_width();
+                    egui::Frame::group(ui.style())
+                        .corner_radius(6.0)
+                        .inner_margin(egui::Margin::symmetric(12, 8))
+                        .show(ui, |ui| {
+                            ui.set_min_width((card_w - 24.0 - 2.0).floor().max(0.0));
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::Label::new(RichText::new(&entry.filename).strong())
+                                        .truncate(),
+                                );
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| match &entry.status {
+                                        ImportEntryStatus::Imported { summary, .. } => {
+                                            if summary.reconciled {
+                                                status_badge(ui, "RECONCILED", INCOME_GREEN);
+                                            } else {
+                                                let diff = summary
+                                                    .reconciliation_diff_cents
+                                                    .map(format_cents)
+                                                    .unwrap_or_else(|| "?".into());
+                                                status_badge(
+                                                    ui,
+                                                    &format!("RECONCILIATION FAILED ({})", diff),
+                                                    SPEND_RED,
+                                                );
+                                            }
+                                        }
+                                        ImportEntryStatus::SkippedDuplicate { .. } => {
+                                            status_badge(ui, "DUPLICATE FILE SKIPPED", WARN_AMBER);
+                                        }
+                                        ImportEntryStatus::NeedsConfirmation { .. } => {
+                                            status_badge(
+                                                ui,
+                                                "LOW CONFIDENCE — CONFIRM FORMAT",
+                                                WARN_AMBER,
+                                            );
+                                        }
+                                        ImportEntryStatus::Error(_) => {
+                                            status_badge(ui, "ERROR", SPEND_RED);
+                                        }
+                                    },
+                                );
+                            });
+
+                            match &mut entry.status {
+                                ImportEntryStatus::Imported { summary, cascade } => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Format: {} ({})  •  Account: {}  •  Period: {} to {}",
+                                            summary.parser_name,
+                                            summary.parser_version,
+                                            summary.account.nickname,
+                                            summary.period_start,
+                                            summary.period_end
+                                        ))
+                                        .size(12.0)
+                                        .color(subtle),
+                                    );
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Rows parsed: {}  •  Inserted: {}  •  Duplicates skipped: {}  •  Transfers linked: {}",
+                                            summary.total_parsed,
+                                            summary.inserted_count,
+                                            summary.skipped_duplicates,
+                                            summary.linked_transfers
+                                        ))
+                                        .size(12.0),
+                                    );
+                                    if let Some(c) = cascade {
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Categorized: {}",
+                                                format_cascade_breakdown(c)
+                                            ))
+                                            .size(11.5)
+                                            .color(accent_blue),
+                                        );
+                                    }
+                                    for w in &summary.warnings {
+                                        ui.label(
+                                            RichText::new(format!("Warning: {}", w))
+                                                .size(11.5)
+                                                .color(warn_amber),
+                                        );
+                                    }
+                                }
+                                ImportEntryStatus::SkippedDuplicate {
+                                    sha256,
+                                    statement_id,
+                                } => {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Already imported as statement #{} (SHA-256: {}…). Zero duplicates created.",
+                                            statement_id,
+                                            &sha256[..12.min(sha256.len())]
+                                        ))
+                                        .size(12.0)
+                                        .color(subtle),
+                                    );
+                                }
+                                ImportEntryStatus::NeedsConfirmation {
+                                    candidates,
+                                    selected_parser,
+                                    selected_account_id,
+                                } => {
+                                    let cand_str: Vec<String> = candidates
+                                        .iter()
+                                        .map(|(n, s)| format!("{} ({:.0}%)", n, s * 100.0))
+                                        .collect();
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Detected candidates: {}",
+                                            cand_str.join(", ")
+                                        ))
+                                        .size(12.0)
+                                        .color(subtle),
+                                    );
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.label("Parser:");
+                                        egui::ComboBox::from_id_salt(format!(
+                                            "parser_pick_{}",
+                                            idx
+                                        ))
+                                        .selected_text(selected_parser.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for pname in &parser_names {
+                                                ui.selectable_value(
+                                                    selected_parser,
+                                                    pname.clone(),
+                                                    pname,
+                                                );
+                                            }
+                                        });
+                                        ui.label("Account:");
+                                        let acc_label = selected_account_id
+                                            .and_then(|id| accounts.iter().find(|a| a.id == id))
+                                            .map(|a| a.nickname.clone())
+                                            .unwrap_or_else(|| "Auto-detect from file".into());
+                                        egui::ComboBox::from_id_salt(format!("acc_pick_{}", idx))
+                                            .selected_text(acc_label)
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(
+                                                    selected_account_id,
+                                                    None,
+                                                    "Auto-detect from file",
+                                                );
+                                                for a in &accounts {
+                                                    ui.selectable_value(
+                                                        selected_account_id,
+                                                        Some(a.id),
+                                                        &a.nickname,
+                                                    );
+                                                }
+                                            });
+                                        if ui
+                                            .add_enabled(
+                                                !bg_busy,
+                                                egui::Button::new("Re-run Parser"),
+                                            )
+                                            .clicked()
+                                        {
+                                            retry_action = Some((
+                                                idx,
+                                                entry.path.clone(),
+                                                selected_parser.clone(),
+                                                *selected_account_id,
+                                            ));
+                                        }
+                                    });
+                                }
+                                ImportEntryStatus::Error(err) => {
+                                    ui.label(
+                                        RichText::new(err.as_str()).size(12.0).color(spend_red),
+                                    );
+                                }
+                            }
+                        });
+                    ui.add_space(4.0);
+                }
+
+                if clear_log {
+                    app.import_log.clear();
+                    app.last_batch_cascade = None;
+                } else if let Some((idx, path, parser, acc_id)) = retry_action {
+                    if idx < app.import_log.len() {
+                        app.import_log.remove(idx);
+                    }
+                    let use_llm = app.use_ollama_on_import;
+                    app.start_background_import(
+                        ctx,
+                        vec![BatchFileRequest {
+                            path,
+                            forced_parser: Some(parser),
+                            forced_account_id: acc_id,
+                        }],
+                        use_llm,
+                    );
+                }
+
+                ui.add_space(12.0);
+            }
+
+            // Imported statement history inside a responsive card with horizontal scroll
+            let statements = app.db.list_statements().unwrap_or_default();
+            let accounts = app.db.list_accounts().unwrap_or_default();
+            let mut to_delete: Option<i64> = None;
+
+            section_card(
+                ui,
+                "Statement Archive History",
+                Some(&format!("{} statement(s) archived locally", statements.len())),
+                |ui| {
+                    if statements.is_empty() {
+                        ui.label(
+                            RichText::new(
+                                "No statements imported yet. Drop an RBC PDF or Amex CSV anywhere to begin.",
+                            )
+                            .color(subtle),
+                        );
+                    } else {
+                        egui::ScrollArea::horizontal()
+                            .id_salt("stmt_history_hscroll")
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                egui::Grid::new("stmt_history_grid")
+                                    .striped(true)
+                                    .num_columns(7)
+                                    .spacing([14.0, 6.0])
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new("File").strong());
+                                        ui.label(RichText::new("Account").strong());
+                                        ui.label(RichText::new("Period").strong());
+                                        ui.label(RichText::new("Closing").strong());
+                                        ui.label(RichText::new("Parser").strong());
+                                        ui.label(RichText::new("Status").strong());
+                                        ui.label(RichText::new("Action").strong());
+                                        ui.end_row();
+
+                                        for s in &statements {
+                                            let acc_name = accounts
+                                                .iter()
+                                                .find(|a| a.id == s.account_id)
+                                                .map(|a| a.nickname.as_str())
+                                                .unwrap_or("Account");
+                                            ui.label(&s.original_filename);
+                                            ui.label(acc_name);
+                                            ui.label(format!(
+                                                "{} to {}",
+                                                s.period_start, s.period_end
+                                            ));
+                                            ui.label(
+                                                s.closing_cents
+                                                    .map(format_cents)
+                                                    .unwrap_or_else(|| "—".into()),
+                                            );
+                                            ui.label(&s.parser_version);
+                                            if s.reconciled {
+                                                status_badge(ui, "OK", INCOME_GREEN);
+                                            } else {
+                                                status_badge(ui, "CHECK", SPEND_RED);
+                                            }
+                                            if ui.small_button("Delete").clicked() {
+                                                to_delete = Some(s.id);
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    }
+                },
+            );
+
+            if let Some(sid) = to_delete {
+                if let Err(e) = app.db.delete_statement(sid) {
+                    app.set_toast(format!("Failed to delete statement: {}", e), true);
+                } else {
+                    app.set_toast(format!("Deleted statement #{}", sid), false);
+                    app.mark_dirty();
+                }
+            }
+        });
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SessionLogSummary {
+    total_files: usize,
+    imported_files: usize,
+    duplicate_files: usize,
+    needs_confirmation: usize,
+    error_files: usize,
+    total_inserted_txns: usize,
+}
+
+fn summarize_session_log(entries: &[ImportLogEntry]) -> SessionLogSummary {
+    let mut s = SessionLogSummary {
+        total_files: entries.len(),
+        ..Default::default()
+    };
+    for e in entries {
+        match &e.status {
+            ImportEntryStatus::Imported { summary, .. } => {
+                s.imported_files += 1;
+                s.total_inserted_txns += summary.inserted_count;
+            }
+            ImportEntryStatus::SkippedDuplicate { .. } => s.duplicate_files += 1,
+            ImportEntryStatus::NeedsConfirmation { .. } => s.needs_confirmation += 1,
+            ImportEntryStatus::Error(_) => s.error_files += 1,
+        }
+    }
+    s
+}
+
+/// Formats an expanded human-readable summary of [`CascadeStats`] including fuzzy keyword,
+/// in-app micro-model, and active local AI backend.
+pub fn format_cascade_breakdown(c: &CascadeStats) -> String {
+    let mut text = format!(
+        "{} user rules, {} memory, {} built-in, {} fuzzy, {} embeddings, {} LLM, {} in-app model, {} queued for review",
+        c.user_rule,
+        c.merchant_memory,
+        c.builtin_rule,
+        c.fuzzy_keyword,
+        c.embedding_match,
+        c.llm_classified,
+        c.in_app_model,
+        c.needs_review
+    );
+    if !c.active_backend.is_empty() {
+        text.push_str(&format!("  •  Backend: {}", c.active_backend));
+    }
+    text
+}
+
+/// Thin synchronous helper preserved for backwards compatibility with callers/tests.
+pub fn run_import(
+    app: &mut FinanceApp,
+    path: PathBuf,
+    forced_parser: Option<&str>,
+    forced_account_id: Option<i64>,
+) {
+    let filename = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| path.display().to_string());
+
+    let res = import_and_categorize_file(
+        &app.db,
+        &app.config,
+        Some(&app.master_key),
+        &path,
+        forced_parser,
+        forced_account_id,
+        app.use_ollama_on_import,
+    );
+
+    let entry = match res {
+        Ok(full) => match full.outcome {
+            ImportOutcome::Imported(summary) => {
+                app.set_toast(
+                    format!(
+                        "Imported {} ({} new rows)",
+                        filename, summary.inserted_count
+                    ),
+                    false,
+                );
+                app.mark_dirty();
+                ImportLogEntry {
+                    path,
+                    filename,
+                    status: ImportEntryStatus::Imported {
+                        summary,
+                        cascade: full.cascade,
+                    },
+                }
+            }
+            ImportOutcome::SkippedDuplicateFile {
+                sha256,
+                statement_id,
+            } => {
+                app.set_toast(format!("Skipped duplicate file {}", filename), false);
+                ImportLogEntry {
+                    path,
+                    filename,
+                    status: ImportEntryStatus::SkippedDuplicate {
+                        sha256,
+                        statement_id,
+                    },
+                }
+            }
+            ImportOutcome::NeedsConfirmation { candidates, .. } => {
+                let default_p = candidates
+                    .first()
+                    .map(|(n, _)| n.clone())
+                    .unwrap_or_else(|| "amex_csv".into());
+                ImportLogEntry {
+                    path,
+                    filename,
+                    status: ImportEntryStatus::NeedsConfirmation {
+                        candidates,
+                        selected_parser: default_p,
+                        selected_account_id: None,
+                    },
+                }
+            }
+        },
+        Err(e) => {
+            app.set_toast(format!("Import error ({}): {}", filename, e), true);
+            ImportLogEntry {
+                path,
+                filename,
+                status: ImportEntryStatus::Error(e.to_string()),
+            }
+        }
+    };
+
+    app.import_log.insert(0, entry);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cascade_breakdown_includes_fuzzy_in_app_and_backend() {
+        let stats = CascadeStats {
+            total: 12,
+            user_rule: 2,
+            merchant_memory: 1,
+            builtin_rule: 3,
+            fuzzy_keyword: 2,
+            embedding_match: 1,
+            llm_classified: 1,
+            in_app_model: 1,
+            needs_review: 1,
+            uncategorized: 0,
+            ollama_available: true,
+            active_backend: "llama.cpp:qwen2.5".into(),
+        };
+        let s = format_cascade_breakdown(&stats);
+        assert!(s.contains("2 fuzzy"));
+        assert!(s.contains("1 in-app model"));
+        assert!(s.contains("Backend: llama.cpp:qwen2.5"));
+    }
+
+    #[test]
+    fn summarize_session_log_counts_all_statuses() {
+        let entries = vec![
+            ImportLogEntry {
+                path: PathBuf::from("a.pdf"),
+                filename: "a.pdf".into(),
+                status: ImportEntryStatus::SkippedDuplicate {
+                    sha256: "abc".into(),
+                    statement_id: 1,
+                },
+            },
+            ImportLogEntry {
+                path: PathBuf::from("b.pdf"),
+                filename: "b.pdf".into(),
+                status: ImportEntryStatus::Error("bad pdf".into()),
+            },
+            ImportLogEntry {
+                path: PathBuf::from("c.csv"),
+                filename: "c.csv".into(),
+                status: ImportEntryStatus::NeedsConfirmation {
+                    candidates: vec![],
+                    selected_parser: "amex_csv".into(),
+                    selected_account_id: None,
+                },
+            },
+        ];
+        let summary = summarize_session_log(&entries);
+        assert_eq!(summary.total_files, 3);
+        assert_eq!(summary.imported_files, 0);
+        assert_eq!(summary.duplicate_files, 1);
+        assert_eq!(summary.needs_confirmation, 1);
+        assert_eq!(summary.error_files, 1);
+    }
+}

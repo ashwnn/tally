@@ -1,0 +1,72 @@
+[package]
+name = "tally"
+version = "0.1.0"
+edition = "2021"
+description = "Tally — fully offline local personal finance manager for RBC & Amex statements with local AI categorization, spending clarity, MCP server, and net worth goal advisor."
+license = "MIT"
+
+[features]
+default = []
+# Enable native SQLCipher page-level encryption (requires OpenSSL / Perl / NASM on Windows, or system OpenSSL on macOS/Linux)
+sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
+
+[dependencies]
+# UI
+eframe = { version = "0.31", default-features = true }
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["datepicker"] }
+egui_plot = "0.31"
+rfd = "0.15"
+
+# Storage
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json", "backup"] }
+rusqlite_migration = "1.3"
+
+# Parsing (CSV & PDF)
+csv = "1.3"
+lopdf = "0.47"
+pdfium-render = "0.8"
+
+# Serialization & Data
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1.11", features = ["v4"] }
+
+# Text matching & normalization
+regex = "1.11"
+strsim = "0.11"
+once_cell = "1.20"
+
+# Local LLM HTTP client (blocking, lightweight, loopback-enforced)
+ureq = { version = "2.12", features = ["json"] }
+url = "2.5"
+
+# Security, hashing, encryption, OS keychain
+sha2 = "0.10"
+hex = "0.4"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+argon2 = "0.5"
+keyring = "3.6"
+zeroize = { version = "1.8", features = ["derive"] }
+
+# CLI & Logging & Errors
+clap = { version = "4.5", features = ["derive"] }
+thiserror = "2.0"
+anyhow = "1.0"
+directories = "5.0"
+log = "0.4"
+env_logger = "0.11"
+
+[dev-dependencies]
+insta = { version = "1.41", features = ["json", "yaml", "redactions"] }
+png = "0.18"
+proptest = "1.5"
+tempfile = "3.14"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true

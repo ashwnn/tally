@@ -1,0 +1,58 @@
+---
+source: tests/parser_snapshots.rs
+expression: result
+---
+parser_name: rbc_savings
+parser_version: 1.0.0
+account:
+  institution: RBC
+  account_type: savings
+  last4: "1234"
+  currency: CAD
+period_start: 2020-09-22
+period_end: 2020-10-05
+opening_cents: 100000
+closing_cents: 115050
+reconciled: true
+reconciliation_diff_cents: 0
+transactions:
+  - txn_date: 2020-09-24
+    post_date: ~
+    amount_cents: 25000
+    raw_description: Find & Save from Deposit Account
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 11
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2020-09-30
+    post_date: ~
+    amount_cents: 50
+    raw_description: Deposit Interest
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 12
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+  - txn_date: 2020-10-02
+    post_date: ~
+    amount_cents: -10000
+    raw_description: Online Transfer to Chequing
+    reference: ~
+    fx_amount: ~
+    fx_currency: ~
+    source_page: 1
+    source_line: 13
+    merchant_hint: ~
+    merchant_city: ~
+    merchant_province: ~
+    merchant_country: ~
+warnings: []
