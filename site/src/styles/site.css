@@ -1,0 +1,96 @@
+:root {
+    color-scheme: dark;
+    --canvas: #111318;
+    --panel: #181b22;
+    --outline: #353b48;
+    --ink: #f6f7f9;
+    --muted: #b8bfcb;
+    --accent: #5eead4;
+}
+
+body {
+    margin: 0;
+    color: var(--ink);
+    background: var(--canvas);
+    font: 16px/1.6 Inter, system-ui, sans-serif;
+}
+
+.container { width: min(72rem, calc(100% - 3rem)); margin-inline: auto; }
+.site-header, .site-footer { border-block-end: 1px solid var(--outline); }
+.nav, .footer-links { display: flex; align-items: center; gap: 2rem; min-height: 4.5rem; }
+.nav nav { margin-inline-start: auto; }
+nav { display: flex; flex-wrap: wrap; gap: 1.5rem; font-size: .9rem; }
+nav a { color: var(--muted); }
+nav a:hover { color: var(--ink); }
+.brand { display: inline-flex; align-items: center; gap: .5rem; font-size: 1.35rem; font-weight: 750; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 4px; }
+
+.hero {
+    display: grid;
+    grid-template-columns: 1fr 1.1fr;
+    align-items: center;
+    gap: clamp(2rem, 5vw, 4.5rem);
+    padding-block: clamp(2.75rem, 7vw, 5.5rem) 3rem;
+}
+
+h1, h2, h3 { margin: 0; line-height: 1.12; font-weight: 700; letter-spacing: -.03em; }
+h1 { font-size: clamp(2.65rem, 4.5vw, 3.8rem); }
+h2 { font-size: clamp(1.75rem, 3.2vw, 2.45rem); }
+h3 { font-size: 1.06rem; }
+p { margin-block: .7rem 0; color: var(--muted); }
+.hero p { font-size: clamp(1rem, 1.5vw, 1.16rem); max-width: 34rem; }
+.hero-actions { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: 1.6rem; }
+.app-image { display: block; width: 100%; height: auto; border: 1px solid #596372; border-radius: .65rem; }
+
+.feature-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2rem;
+    padding-block: 1.6rem 3.25rem;
+}
+.feature-list article { display: flex; align-items: flex-start; gap: 1rem; }
+.feature-list h2 { font-size: 1.15rem; }
+.feature-list p { font-size: .93rem; margin-top: .4rem; }
+.feature-icon { flex: none; color: var(--accent); width: 1.8rem; height: 1.8rem; }
+
+.gallery { padding-block: .75rem 3.25rem; }
+.gallery-tabs { display: flex; flex-wrap: wrap; gap: .25rem; border-bottom: 1px solid var(--outline); margin-top: 1rem; }
+.gallery-tabs [role="tab"] {
+    cursor: pointer;
+    padding: .55rem .85rem;
+    color: var(--muted);
+    border-bottom: 2px solid transparent;
+    outline-offset: -3px;
+}
+.gallery-tabs [data-selected] { color: var(--accent); border-bottom-color: var(--accent); }
+.gallery-tabs [data-focus-visible], .gallery-panel[data-focus-visible] { outline: 2px solid var(--accent); }
+.gallery-panel { margin: 1.25rem auto 0; max-width: 63rem; }
+
+.contribution { display: grid; grid-template-columns: .95fr 1fr; gap: 3rem; padding-block: .5rem 3.5rem; }
+.contribution > div:first-child > a { display: inline-block; color: var(--accent); margin-top: 1rem; }
+.contribution a:hover { text-decoration: underline; }
+.prompt { min-width: 0; border: 1px solid var(--outline); border-radius: .7rem; background: var(--panel); padding: 1rem; }
+.prompt-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
+.prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .75rem; color: var(--muted); font-size: .84rem; }
+.copy-status { min-height: 1.3rem; margin-top: .3rem; font-size: .86rem; color: var(--accent); }
+
+.site-footer { border-top: 1px solid var(--outline); border-bottom: 0; }
+.footer-links { justify-content: space-between; flex-wrap: wrap; padding-block: 1rem; }
+
+@media (max-width: 800px) {
+    .hero, .contribution { grid-template-columns: 1fr; gap: 1.75rem; }
+    .feature-list { gap: 1.35rem; }
+    .feature-list article { display: block; }
+    .feature-icon { margin-bottom: .65rem; }
+}
+
+@media (max-width: 560px) {
+    .container { width: calc(100% - 2rem); }
+    .nav { flex-wrap: wrap; gap: .75rem; padding-block: .75rem; }
+    .nav nav { order: 3; width: 100%; margin: 0; justify-content: space-between; }
+    .nav > :last-child { margin-inline-start: auto; }
+    .feature-list { grid-template-columns: 1fr; }
+    .feature-list article { display: flex; }
+    .gallery-tabs [role="tab"] { padding-inline: .48rem; font-size: .89rem; }
+    .footer-links { gap: .85rem; }
+}
