@@ -513,6 +513,10 @@ pub fn ensure_post_migration_rules(conn: &Connection) -> Result<()> {
          WHERE NOT EXISTS (
              SELECT 1 FROM rules
              WHERE lower(pattern) = lower(?1) AND match_type = ?2
+         )
+         AND NOT EXISTS (
+             SELECT 1 FROM app_settings
+             WHERE key = 'deleted_builtin_rule:' || ?2 || ':' || lower(?1)
          )",
     )?;
 

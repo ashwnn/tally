@@ -416,8 +416,9 @@ pub struct Goal {
 pub struct Budget {
     pub id: i64,
     pub category_id: i64,
-    pub month: String, // YYYY-MM
-    pub limit_cents: i64,
+    /// Display path, e.g. `"Food > Groceries"`.
+    pub category_name: String,
+    pub monthly_cents: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -524,7 +525,7 @@ pub fn parse_amount_cents(raw: &str) -> Option<i64> {
     }
 
     let parts: Vec<&str> = cleaned.split('.').collect();
-    if parts.len() > 2 {
+    if parts.len() > 2 || !parts.iter().all(|p| p.bytes().all(|b| b.is_ascii_digit())) {
         return None;
     }
 
@@ -577,5 +578,16 @@ mod tests {
         assert_eq!(parse_amount_cents("125.50 CR"), Some(-12550));
         assert_eq!(parse_amount_cents("8.5"), Some(850));
         assert_eq!(parse_amount_cents("0.00"), Some(0));
+    }
+
+    #[test]
+    fn malformed_amounts_are_rejected_without_panicking() {
+        assert_eq!(parse_amount_cents("1.\u{20ac}"), None);
+        assert_eq!(parse_amount_cents("1.-5"), None);
+        assert_eq!(parse_amount_cents("1.+5"), None);
+        assert_eq!(parse_amount_cents("--5.00"), None);
+        assert_eq!(parse_amount_cents("+-5.00"), None);
+        assert_eq!(parse_amount_cents("12.995"), Some(1300));
+        assert_eq!(parse_amount_cents("1,234.56-"), Some(-123456));
     }
 }

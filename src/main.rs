@@ -103,16 +103,18 @@ enum Commands {
     /// Export an authenticated passphrase-encrypted backup (.tally.enc)
     Backup {
         out: PathBuf,
+        /// Backup passphrase (falls back to TALLY_BACKUP_PASSPHRASE, then a line read from stdin)
         #[arg(long)]
-        passphrase: String,
+        passphrase: Option<String>,
     },
 
     /// Verify and restore an encrypted backup to a target SQLite file
     RestoreBackup {
         backup: PathBuf,
         target_db: PathBuf,
+        /// Backup passphrase (falls back to TALLY_BACKUP_PASSPHRASE, then a line read from stdin)
         #[arg(long)]
-        passphrase: String,
+        passphrase: Option<String>,
     },
 
     /// Benchmark categorization accuracy against a labelled JSON dataset
@@ -134,11 +136,30 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     let config = AppConfig::load_or_default(cli.data_dir)?;
     config.ensure_dirs()?;
+    let command = cli.command.unwrap_or(Commands::Gui);
+
+    // Restore without holding a connection, so the target may be the configured ledger itself.
+    if let Commands::RestoreBackup {
+        backup,
+        target_db,
+        passphrase,
+    } = command
+    {
+        let passphrase = resolve_backup_passphrase(passphrase)?;
+        let count = Database::restore_encrypted_backup(&backup, &passphrase, &target_db)?;
+        println!(
+            "Restored and verified backup to {} ({} transactions)",
+            target_db.display(),
+            count
+        );
+        return Ok(());
+    }
+
     let (master_key, key_source) =
         MasterKey::load_or_create_from_keychain(Some(&config.data_dir))?;
     let db = Database::open(&config.db_path, Some(&master_key))?;
 
-    match cli.command.unwrap_or(Commands::Gui) {
+    match command {
         Commands::Gui => launch_desktop_app(db, config, master_key, key_source)?,
 
         Commands::Import {
@@ -263,6 +284,9 @@ fn main() -> Result<()> {
                         c.in_app_model,
                         c.needs_review
                     );
+                }
+                if summary.error_files > 0 {
+                    std::process::exit(1);
                 }
             } else {
                 for path in files {
@@ -418,8 +442,23 @@ fn main() -> Result<()> {
             target_year,
             no_ollama,
         } => {
+            if let Some(dollars) = target_dollars {
+                if !dollars.is_finite() || dollars <= 0.0 || dollars > 1e15 {
+                    anyhow::bail!("--target-dollars must be a positive amount");
+                }
+            }
             let as_of = Local::now().date_naive();
-            let goal = if let Some(existing) = db.list_goals()?.into_iter().next() {
+            let goal = if let Some(mut existing) = db.list_goals()?.into_iter().next() {
+                if target_dollars.is_some() || target_year.is_some() {
+                    if let Some(dollars) = target_dollars {
+                        existing.target_cents = (dollars * 100.0).round() as i64;
+                    }
+                    if let Some(year) = target_year {
+                        existing.target_date = NaiveDate::from_ymd_opt(year, existing.target_date.month(), 1)
+                            .unwrap_or(existing.target_date);
+                    }
+                    db.upsert_goal(&existing)?;
+                }
                 existing
             } else {
                 let g = Goal {
@@ -456,22 +495,12 @@ fn main() -> Result<()> {
         }
 
         Commands::Backup { out, passphrase } => {
+            let passphrase = resolve_backup_passphrase(passphrase)?;
             let bytes = db.export_encrypted_backup(&out, &passphrase)?;
             println!("Created encrypted backup ({} bytes) at {}", bytes, out.display());
         }
 
-        Commands::RestoreBackup {
-            backup,
-            target_db,
-            passphrase,
-        } => {
-            let count = Database::restore_encrypted_backup(&backup, &passphrase, &target_db)?;
-            println!(
-                "Restored and verified backup to {} ({} transactions)",
-                target_db.display(),
-                count
-            );
-        }
+        Commands::RestoreBackup { .. } => unreachable!("restore runs before the ledger is opened"),
 
         Commands::Benchmark {
             labelled_json,
@@ -493,5 +522,27 @@ fn main() -> Result<()> {
         }
     }
 
+    tally::categorize::local_runtime::shutdown_global_llama_manager();
     Ok(())
+}
+
+/// Take the backup passphrase from `--passphrase`, then `TALLY_BACKUP_PASSPHRASE`, then one line
+/// of stdin, so it need not appear in shell history or process listings.
+fn resolve_backup_passphrase(flag: Option<String>) -> Result<String> {
+    if let Some(p) = flag {
+        return Ok(p);
+    }
+    if let Ok(p) = std::env::var("TALLY_BACKUP_PASSPHRASE") {
+        if !p.is_empty() {
+            return Ok(p);
+        }
+    }
+    eprint!("Backup passphrase: ");
+    let mut line = String::new();
+    std::io::stdin().read_line(&mut line)?;
+    let p = line.trim_end_matches(['\r', '\n']).to_string();
+    if p.is_empty() {
+        anyhow::bail!("No backup passphrase given (use --passphrase, TALLY_BACKUP_PASSPHRASE, or stdin)");
+    }
+    Ok(p)
 }

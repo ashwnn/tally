@@ -37,6 +37,8 @@ tally ask "Why was June expensive?"
 tally export-csv ledger.csv
 tally backup tally-backup.tally.enc --passphrase "your-passphrase"
 tally restore-backup tally-backup.tally.enc restored.db --passphrase "your-passphrase"
+# Without --passphrase, the TALLY_BACKUP_PASSPHRASE environment variable is used,
+# otherwise one line is read from stdin (keeps the passphrase out of shell history)
 
 # Benchmark categorization accuracy on a labelled dataset
 tally benchmark tests/fixtures/labelled_categorization_set.json --no-ollama

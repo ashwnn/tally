@@ -125,6 +125,9 @@ pub struct AppConfig {
     /// Whether to automatically start managed `llama-server` when binary and GGUF model are present.
     #[serde(default = "default_auto_start_llama_server")]
     pub auto_start_llama_server: bool,
+    /// Persisted UI theme preference (default: dark).
+    #[serde(default)]
+    pub light_mode: bool,
 }
 
 impl Default for AppConfig {
@@ -162,6 +165,7 @@ impl AppConfig {
             llama_gpu_layers: 0,
             llama_threads: None,
             auto_start_llama_server: default_auto_start_llama_server(),
+            light_mode: false,
         }
     }
 
@@ -186,10 +190,10 @@ impl AppConfig {
             let raw = std::fs::read_to_string(&path)?;
             let mut cfg: AppConfig = serde_json::from_str(&raw)?;
             cfg.data_dir = dir;
-            if cfg.db_path.as_os_str().is_empty() {
+            if cfg.db_path.as_os_str().is_empty() || !cfg.db_path.starts_with(&cfg.data_dir) {
                 cfg.db_path = cfg.data_dir.join("ledger.db");
             }
-            if cfg.archive_dir.as_os_str().is_empty() {
+            if cfg.archive_dir.as_os_str().is_empty() || !cfg.archive_dir.starts_with(&cfg.data_dir) {
                 cfg.archive_dir = cfg.data_dir.join("archive");
             }
             Ok(cfg)
@@ -205,8 +209,7 @@ impl AppConfig {
         self.ensure_dirs()?;
         let path = self.config_file_path();
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
-        Ok(())
+        crate::crypto::write_atomic(&path, json.as_bytes())
     }
 
     /// Enforce loopback-only Ollama URL policy unless explicitly opted-in.
@@ -281,6 +284,19 @@ mod tests {
         assert!(validate_ollama_url_str("http://192.168.1.50:11434", false).is_err());
         assert!(validate_ollama_url_str("https://api.openai.com", false).is_err());
         assert!(validate_ollama_url_str("http://192.168.1.50:11434", true).is_ok());
+        for bypass in [
+            "http://127.0.0.1@evil.example:11434",
+            "http://localhost:11434@evil.example",
+            "http://evil.example#@127.0.0.1",
+            "http://127.0.0.1.nip.io:11434",
+            "http://localhost.evil.example",
+            "http://[::ffff:c0a8:132]:11434",
+            "http://0.0.0.0:11434",
+            "file:///etc/passwd",
+        ] {
+            assert!(validate_ollama_url_str(bypass, false).is_err(), "{bypass}");
+        }
+        assert!(validate_ollama_url_str("http://127.1:11434", false).is_ok());
     }
 
     #[test]
@@ -312,6 +328,35 @@ mod tests {
         assert_eq!(cfg.llama_threads, None);
         assert!(cfg.auto_start_llama_server);
         assert_eq!(cfg.llama_endpoint_url(), "http://127.0.0.1:11435");
+        assert!(!cfg.light_mode);
+    }
+
+    #[test]
+    fn load_resets_foreign_db_and_archive_paths_into_data_dir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().to_path_buf();
+        let mut cfg = AppConfig::from_data_dir(dir.clone());
+        cfg.light_mode = true;
+        cfg.save().unwrap();
+        let reloaded = AppConfig::load_or_default(Some(dir.clone())).unwrap();
+        assert!(reloaded.light_mode);
+
+        // Stored paths pointing into a different data dir get reset into the resolved one.
+        let other = tempfile::tempdir().unwrap();
+        let foreign = other.path().to_path_buf();
+        let mut cfg2 = AppConfig::from_data_dir(foreign.clone());
+        cfg2.data_dir = dir.clone();
+        let json = serde_json::to_string_pretty(&cfg2).unwrap();
+        std::fs::write(dir.join("config.json"), json).unwrap();
+        let reloaded2 = AppConfig::load_or_default(Some(dir.clone())).unwrap();
+        assert_eq!(reloaded2.db_path, dir.join("ledger.db"));
+        assert_eq!(reloaded2.archive_dir, dir.join("archive"));
+
+        // A valid in-dir custom archive dir is preserved.
+        cfg.archive_dir = dir.join("vault");
+        cfg.save().unwrap();
+        let reloaded3 = AppConfig::load_or_default(Some(dir)).unwrap();
+        assert_eq!(reloaded3.archive_dir, reloaded3.data_dir.join("vault"));
     }
 
     #[test]
@@ -332,5 +377,21 @@ mod tests {
         std::fs::create_dir_all(&primary).unwrap();
         std::fs::write(primary.join("ledger.db"), b"sqlite").unwrap();
         assert_eq!(resolve_data_dir(primary.clone(), legacy.clone()), primary);
+    }
+
+    #[test]
+    fn save_replaces_config_atomically_without_leftovers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::load_or_default(Some(tmp.path().to_path_buf())).unwrap();
+        cfg.llm_batch_size = 40;
+        cfg.save().unwrap();
+        let reloaded = AppConfig::load_or_default(Some(tmp.path().to_path_buf())).unwrap();
+        assert_eq!(reloaded.llm_batch_size, 40);
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
     }
 }

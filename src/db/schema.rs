@@ -504,5 +504,29 @@ pub fn migrations() -> Migrations<'static> {
             WHERE lower(r.pattern) = lower(e.pattern) AND r.match_type = e.match_type
         );
         "#,
+    ),
+    M::up(
+        r#"
+        -- Rebuild `budgets` as one monthly budget per category. The legacy shape
+        -- (category_id, month, limit_cents) carries over via each category's
+        -- most recent month's limit.
+        CREATE TABLE IF NOT EXISTS budgets_new (
+            id INTEGER PRIMARY KEY,
+            category_id INTEGER NOT NULL UNIQUE REFERENCES categories(id) ON DELETE CASCADE,
+            monthly_cents INTEGER NOT NULL CHECK (monthly_cents > 0),
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+
+        INSERT OR IGNORE INTO budgets_new (category_id, monthly_cents)
+        SELECT b.category_id, b.limit_cents
+        FROM budgets b
+        WHERE b.limit_cents > 0
+          AND b.month = (
+              SELECT MAX(b2.month) FROM budgets b2 WHERE b2.category_id = b.category_id
+          );
+
+        DROP TABLE IF EXISTS budgets;
+        ALTER TABLE budgets_new RENAME TO budgets;
+        "#,
     )])
 }

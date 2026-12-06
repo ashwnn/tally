@@ -52,6 +52,9 @@ struct ReviewQueueGroup {
     suggested_category_id: Option<i64>,
     suggested_category_name: Option<String>,
     review_reason: String,
+    /// Full count of transactions in this group (may exceed `transaction_ids.len()`).
+    transaction_count: usize,
+    /// Capped at 50 IDs per group.
     transaction_ids: Vec<i64>,
     sample_transactions: Vec<ReviewSampleTxn>,
 }
@@ -592,21 +595,23 @@ fn tool_get_spending_summary(db: &Database, args: &Value) -> std::result::Result
         }
     };
 
+    let span = Duration::days(days - 1);
+    let out_of_range = || "Invalid date range: dates are out of the supported range".to_string();
     let (start_date, end_date) = match (start_opt, end_opt) {
         (Some(s), Some(e)) => (s, e),
-        (None, Some(e)) => (e - Duration::days(days - 1), e),
+        (None, Some(e)) => (e.checked_sub_signed(span).ok_or_else(out_of_range)?, e),
         (Some(s), None) => {
             let anchor = latest_ledger_date_or_today(db);
             let e = if anchor >= s {
                 anchor
             } else {
-                s + Duration::days(days - 1)
+                s.checked_add_signed(span).ok_or_else(out_of_range)?
             };
             (s, e)
         }
         (None, None) => {
             let e = latest_ledger_date_or_today(db);
-            (e - Duration::days(days - 1), e)
+            (e.checked_sub_signed(span).ok_or_else(out_of_range)?, e)
         }
     };
 
@@ -752,6 +757,9 @@ fn tool_get_burn_and_cashflow(
     args: &Value,
 ) -> std::result::Result<Value, String> {
     let months = parse_optional_usize(args, "months")?.unwrap_or(12);
+    if !(1..=120).contains(&months) {
+        return Err("Invalid 'months': must be between 1 and 120".to_string());
+    }
     let outlier_threshold_cents = parse_optional_i64(args, "outlier_threshold_cents")?
         .unwrap_or(config.outlier_threshold_cents);
     if outlier_threshold_cents < 0 {
@@ -930,7 +938,9 @@ fn tool_get_review_queue(db: &Database, args: &Value) -> std::result::Result<Val
                 .iter()
                 .find_map(|i| i.txn.review_reason.clone())
                 .unwrap_or_else(|| "Low confidence or uncategorized".to_string());
-            let transaction_ids: Vec<i64> = items.iter().map(|i| i.txn.id).collect();
+            const MAX_GROUP_IDS: usize = 50;
+            let transaction_ids: Vec<i64> =
+                items.iter().take(MAX_GROUP_IDS).map(|i| i.txn.id).collect();
             let sample_transactions: Vec<ReviewSampleTxn> = items
                 .iter()
                 .take(5)
@@ -956,6 +966,7 @@ fn tool_get_review_queue(db: &Database, args: &Value) -> std::result::Result<Val
                 suggested_category_id,
                 suggested_category_name,
                 review_reason,
+                transaction_count: txn_count,
                 transaction_ids,
                 sample_transactions,
             }
@@ -1803,6 +1814,24 @@ mod tests {
         let resp4 = handle_mcp_request(&db, &cfg, &bad_date).unwrap();
         let (_, is_err4) = parse_tool_text_json(&resp4);
         assert!(is_err4);
+
+        // Out-of-schema numeric inputs and extreme dates are tool errors, never panics.
+        for (name, args) in [
+            ("get_burn_and_cashflow", json!({ "months": 0 })),
+            ("get_burn_and_cashflow", json!({ "months": 100000 })),
+            ("get_spending_summary", json!({ "start_date": "+262142-12-31", "days": 3650 })),
+            ("get_spending_summary", json!({ "end_date": "-262143-01-01", "days": 3650 })),
+        ] {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 64,
+                "method": "tools/call",
+                "params": { "name": name, "arguments": args }
+            });
+            let resp = handle_mcp_request(&db, &cfg, &req).unwrap();
+            let (_, is_err) = parse_tool_text_json(&resp);
+            assert!(is_err, "{name} {args}");
+        }
     }
 
     #[test]
@@ -2029,5 +2058,46 @@ mod tests {
         assert!(!run_err);
         assert_eq!(run_val["total"], 1);
         assert!(run_val["builtin_rule"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn mcp_review_queue_caps_transaction_ids_at_50_with_full_count() {
+        let (db, cfg, _tmp) = setup_test_env();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "1234", None, "CAD")
+            .unwrap();
+        let merch = db.upsert_merchant("Busy Cafe", None).unwrap();
+
+        for i in 0..60 {
+            insert_txn(
+                &db,
+                acc.id,
+                "2025-06-05",
+                -1_000 - i,
+                "BUSY CAFE",
+                "Busy Cafe",
+                Some(merch.id),
+                None,
+                CategorySource::Uncategorized,
+                true,
+                Some("Low confidence"),
+                &format!("cap-{i}"),
+            );
+        }
+
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": 90,
+            "method": "tools/call",
+            "params": { "name": "get_review_queue", "arguments": {} }
+        });
+        let resp = handle_mcp_request(&db, &cfg, &req).unwrap();
+        let (payload, is_err) = parse_tool_text_json(&resp);
+        assert!(!is_err);
+        let groups = payload["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["transaction_count"], 60);
+        assert_eq!(groups[0]["txn_count"], 60);
+        assert_eq!(groups[0]["transaction_ids"].as_array().unwrap().len(), 50);
     }
 }

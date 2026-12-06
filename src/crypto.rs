@@ -8,7 +8,7 @@ use rand::RngCore;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::Path;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 const KEYRING_SERVICE: &str = "ca.tally.Tally";
 const LEGACY_KEYRING_SERVICE: &str = "ca.localfinance.LocalFinanceManager";
@@ -44,8 +44,10 @@ impl MasterKey {
     }
 
     pub fn from_hex(s: &str) -> Result<Self> {
-        let decoded = hex::decode(s.trim())
-            .map_err(|e| FinanceError::Crypto(format!("Invalid hex key: {}", e)))?;
+        let decoded = Zeroizing::new(
+            hex::decode(s.trim())
+                .map_err(|e| FinanceError::Crypto(format!("Invalid hex key: {}", e)))?,
+        );
         if decoded.len() != 32 {
             return Err(FinanceError::Crypto(format!(
                 "Expected 32-byte key, got {} bytes",
@@ -76,6 +78,7 @@ impl MasterKey {
         if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE, KEYRING_ACCOUNT) {
             match entry.get_password() {
                 Ok(secret) => {
+                    let secret = Zeroizing::new(secret);
                     if let Ok(key) = Self::from_hex(&secret) {
                         return Ok((key, KeySource::OsKeychain));
                     }
@@ -87,16 +90,17 @@ impl MasterKey {
                         keyring::Entry::new(LEGACY_KEYRING_SERVICE, KEYRING_ACCOUNT)
                     {
                         if let Ok(legacy_secret) = legacy_entry.get_password() {
+                            let legacy_secret = Zeroizing::new(legacy_secret);
                             if let Ok(legacy_key) = Self::from_hex(&legacy_secret) {
                                 // Best-effort migration into the new Tally service entry.
-                                let _ = entry.set_password(&legacy_key.to_hex());
+                                let _ = entry.set_password(&Zeroizing::new(legacy_key.to_hex()));
                                 return Ok((legacy_key, KeySource::OsKeychain));
                             }
                         }
                     }
 
                     let key = Self::generate();
-                    if entry.set_password(&key.to_hex()).is_ok() {
+                    if entry.set_password(&Zeroizing::new(key.to_hex())).is_ok() {
                         return Ok((key, KeySource::OsKeychain));
                     }
                 }
@@ -107,18 +111,43 @@ impl MasterKey {
         // Fallback for headless / CI environments where no OS keyring daemon is running.
         if let Some(dir) = fallback_dir {
             let keyfile = dir.join(".vault.key");
-            if keyfile.exists() {
-                let raw = fs::read_to_string(&keyfile)?;
-                return Ok((Self::from_hex(&raw)?, KeySource::LocalKeyfile));
+            if !keyfile.exists() {
+                fs::create_dir_all(dir)?;
+                let key = Self::generate();
+                match create_private_file(&keyfile) {
+                    Ok(mut file) => {
+                        use std::io::Write;
+                        let hex = Zeroizing::new(key.to_hex());
+                        if let Err(e) = file.write_all(hex.as_bytes()).and_then(|_| file.sync_all()) {
+                            drop(file);
+                            let _ = fs::remove_file(&keyfile);
+                            return Err(e.into());
+                        }
+                        return Ok((key, KeySource::LocalKeyfile));
+                    }
+                    // Another process created it first; use theirs so both agree on one key.
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e.into()),
+                }
             }
-            fs::create_dir_all(dir)?;
-            let key = Self::generate();
-            fs::write(&keyfile, key.to_hex())?;
-            return Ok((key, KeySource::LocalKeyfile));
+            let raw = Zeroizing::new(fs::read_to_string(&keyfile)?);
+            return Ok((Self::from_hex(&raw)?, KeySource::LocalKeyfile));
         }
 
         Ok((Self::generate(), KeySource::Ephemeral))
     }
+}
+
+/// Create a new file that fails if it already exists and is readable only by the owner on Unix.
+fn create_private_file(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,11 +267,27 @@ pub fn archive_source_file(
 ) -> Result<std::path::PathBuf> {
     fs::create_dir_all(archive_dir)?;
     let target = archive_dir.join(format!("{}.enc", file_sha256));
-    if !target.exists() {
+    // Keep an existing archive only if it is intact and readable with the current key; a
+    // truncated write or a copy sealed under another key would otherwise never be repaired.
+    let intact = read_archived_file(&target, key).is_ok_and(|existing| existing == raw_bytes);
+    if !intact {
         let encrypted = encrypt_bytes(key, raw_bytes)?;
-        fs::write(&target, encrypted)?;
+        write_atomic(&target, &encrypted)?;
     }
     Ok(target)
+}
+
+/// Write `bytes` to a sibling temp file and rename it over `path`, so readers never see a
+/// partially written file.
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut tmp_name = path.as_os_str().to_os_string();
+    tmp_name.push(format!(".{}.tmp", uuid::Uuid::new_v4().simple()));
+    let tmp = std::path::PathBuf::from(tmp_name);
+    let written = fs::write(&tmp, bytes).and_then(|_| fs::rename(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    Ok(written?)
 }
 
 /// Decrypt an archived source statement back to bytes.
@@ -292,5 +337,27 @@ mod tests {
         assert_eq!(&enc[..8], b"LFMENC01");
         assert_eq!(KEYRING_SERVICE, "ca.tally.Tally");
         assert_eq!(LEGACY_KEYRING_SERVICE, "ca.localfinance.LocalFinanceManager");
+    }
+
+    #[test]
+    fn archive_repairs_truncated_or_foreign_key_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let key = MasterKey::generate();
+        let raw = b"synthetic statement bytes";
+        let sha = sha256_hex(raw);
+        let target = tmp.path().join(format!("{}.enc", sha));
+
+        std::fs::write(&target, &encrypt_bytes(&key, raw).unwrap()[..20]).unwrap();
+        archive_source_file(tmp.path(), &key, &sha, raw).unwrap();
+        assert_eq!(read_archived_file(&target, &key).unwrap(), raw);
+
+        std::fs::write(&target, encrypt_bytes(&MasterKey::generate(), raw).unwrap()).unwrap();
+        archive_source_file(tmp.path(), &key, &sha, raw).unwrap();
+        assert_eq!(read_archived_file(&target, &key).unwrap(), raw);
+
+        let sealed = std::fs::read(&target).unwrap();
+        archive_source_file(tmp.path(), &key, &sha, raw).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), sealed);
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 }

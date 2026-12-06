@@ -85,9 +85,33 @@ impl Database {
         )?;
 
         schema::migrations().to_latest(conn)?;
-        seed::seed_defaults(conn)?;
-        seed::ensure_post_migration_rules(conn)?;
+        conn.execute_batch("SAVEPOINT tally_seed;")?;
+        let seeded =
+            seed::seed_defaults(conn).and_then(|_| seed::ensure_post_migration_rules(conn));
+        if let Err(e) = seeded {
+            let _ = conn.execute_batch("ROLLBACK TO SAVEPOINT tally_seed; RELEASE SAVEPOINT tally_seed;");
+            return Err(e);
+        }
+        conn.execute_batch("RELEASE SAVEPOINT tally_seed;")?;
         Ok(())
+    }
+
+    /// Run `f` inside a SAVEPOINT so a multi-statement mutation applies fully or not at all.
+    fn atomic<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        self.conn.execute_batch("SAVEPOINT tally_db_atomic;")?;
+        match f() {
+            Ok(v) => {
+                self.conn
+                    .execute_batch("RELEASE SAVEPOINT tally_db_atomic;")?;
+                Ok(v)
+            }
+            Err(e) => {
+                let _ = self.conn.execute_batch(
+                    "ROLLBACK TO SAVEPOINT tally_db_atomic; RELEASE SAVEPOINT tally_db_atomic;",
+                );
+                Err(e)
+            }
+        }
     }
 
     pub fn conn(&self) -> &Connection {
@@ -299,21 +323,53 @@ impl Database {
     }
 
     pub fn delete_statement(&self, statement_id: i64) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM transactions WHERE statement_id = ?1",
-            params![statement_id],
-        )?;
-        self.conn.execute(
-            "DELETE FROM statements WHERE id = ?1",
-            params![statement_id],
-        )?;
-        self.log_audit(
-            "delete_statement",
-            &format!("statement:{}", statement_id),
-            None,
-            None,
-        )?;
-        Ok(())
+        self.atomic(|| {
+            // Unlink surviving transfer legs so they count again and can be re-linked on re-import.
+            self.conn.execute(
+                "UPDATE transactions SET transfer_group_id = NULL
+                 WHERE (statement_id IS NULL OR statement_id != ?1)
+                   AND transfer_group_id IN (
+                       SELECT transfer_group_id FROM transactions
+                       WHERE statement_id = ?1 AND transfer_group_id IS NOT NULL
+                   )",
+                params![statement_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM transactions WHERE statement_id = ?1",
+                params![statement_id],
+            )?;
+            // Drop the closing-balance snapshot this statement contributed, unless another
+            // statement for the same account ends on the same date.
+            self.conn.execute(
+                "DELETE FROM balance_snapshots
+                 WHERE source = 'statement'
+                   AND EXISTS (
+                       SELECT 1 FROM statements s
+                       WHERE s.id = ?1
+                         AND s.closing_cents IS NOT NULL
+                         AND s.account_id = balance_snapshots.account_id
+                         AND s.period_end = balance_snapshots.date
+                   )
+                   AND NOT EXISTS (
+                       SELECT 1 FROM statements o
+                       WHERE o.id != ?1
+                         AND o.closing_cents IS NOT NULL
+                         AND o.account_id = balance_snapshots.account_id
+                         AND o.period_end = balance_snapshots.date
+                   )",
+                params![statement_id],
+            )?;
+            self.conn.execute(
+                "DELETE FROM statements WHERE id = ?1",
+                params![statement_id],
+            )?;
+            self.log_audit(
+                "delete_statement",
+                &format!("statement:{}", statement_id),
+                None,
+                None,
+            )
+        })
     }
 
     // -------------------------------------------------------------------------
@@ -620,8 +676,13 @@ impl Database {
         if let Some(ref q) = filter.search {
             let trimmed = q.trim();
             if !trimmed.is_empty() {
-                let pat = format!("%{}%", trimmed.to_lowercase());
-                sql.push_str(" AND (lower(t.raw_description) LIKE ? OR lower(t.clean_description) LIKE ? OR lower(COALESCE(m.canonical_name,'')) LIKE ? OR lower(COALESCE(t.notes,'')) LIKE ?)");
+                let escaped = trimmed
+                    .to_lowercase()
+                    .replace('!', "!!")
+                    .replace('%', "!%")
+                    .replace('_', "!_");
+                let pat = format!("%{}%", escaped);
+                sql.push_str(" AND (lower(t.raw_description) LIKE ? ESCAPE '!' OR lower(t.clean_description) LIKE ? ESCAPE '!' OR lower(COALESCE(m.canonical_name,'')) LIKE ? ESCAPE '!' OR lower(COALESCE(t.notes,'')) LIKE ? ESCAPE '!')");
                 dyn_params.push(pat.clone().into());
                 dyn_params.push(pat.clone().into());
                 dyn_params.push(pat.clone().into());
@@ -748,6 +809,17 @@ impl Database {
     /// update the merchant's default category, record a learning example, and optionally create a
     /// high-priority user rule.
     pub fn apply_merchant_category_to_all(
+        &self,
+        merchant_id: i64,
+        category_id: i64,
+        create_rule: bool,
+    ) -> Result<usize> {
+        self.atomic(|| {
+            self.apply_merchant_category_to_all_inner(merchant_id, category_id, create_rule)
+        })
+    }
+
+    fn apply_merchant_category_to_all_inner(
         &self,
         merchant_id: i64,
         category_id: i64,
@@ -980,6 +1052,15 @@ impl Database {
         category_id: Option<i64>,
         source_tag: &str,
     ) -> Result<()> {
+        self.atomic(|| self.record_user_classification_inner(txn_id, category_id, source_tag))
+    }
+
+    fn record_user_classification_inner(
+        &self,
+        txn_id: i64,
+        category_id: Option<i64>,
+        source_tag: &str,
+    ) -> Result<()> {
         let existing = self
             .get_transaction(txn_id)?
             .ok_or_else(|| FinanceError::NotFound(format!("Transaction {}", txn_id)))?;
@@ -1047,24 +1128,25 @@ impl Database {
             }
         }
 
-        self.conn.execute(
-            "DELETE FROM transaction_splits WHERE transaction_id = ?1",
-            params![txn_id],
-        )?;
-        for (cat_id, amt, notes) in splits {
+        self.atomic(|| {
             self.conn.execute(
-                "INSERT INTO transaction_splits (transaction_id, category_id, amount_cents, notes)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![txn_id, cat_id, amt, notes],
+                "DELETE FROM transaction_splits WHERE transaction_id = ?1",
+                params![txn_id],
             )?;
-        }
-        self.log_audit(
-            "set_splits",
-            &format!("transaction:{}", txn_id),
-            None,
-            Some(&format!("{} splits", splits.len())),
-        )?;
-        Ok(())
+            for (cat_id, amt, notes) in splits {
+                self.conn.execute(
+                    "INSERT INTO transaction_splits (transaction_id, category_id, amount_cents, notes)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![txn_id, cat_id, amt, notes],
+                )?;
+            }
+            self.log_audit(
+                "set_splits",
+                &format!("transaction:{}", txn_id),
+                None,
+                Some(&format!("{} splits", splits.len())),
+            )
+        })
     }
 
     pub fn get_transaction_splits(&self, txn_id: i64) -> Result<Vec<TransactionSplit>> {
@@ -1147,17 +1229,19 @@ impl Database {
             .optional()?;
 
         if let Some(id) = existing {
+            // The caller now owns the rule, so startup built-in maintenance must leave it alone.
             self.conn.execute(
                 "UPDATE rules
                  SET account_filter = ?1, amount_min_cents = ?2, amount_max_cents = ?3,
-                     category_id = ?4, priority = ?5, enabled = 1
-                 WHERE id = ?6",
+                     category_id = ?4, priority = ?5, enabled = 1, created_from = ?6
+                 WHERE id = ?7",
                 params![
                     account_filter,
                     amount_min_cents,
                     amount_max_cents,
                     category_id,
                     priority,
+                    created_from,
                     id
                 ],
             )?;
@@ -1211,9 +1295,18 @@ impl Database {
     }
 
     pub fn delete_rule(&self, id: i64) -> Result<()> {
-        self.conn
-            .execute("DELETE FROM rules WHERE id = ?1", params![id])?;
-        Ok(())
+        self.atomic(|| {
+            // Remember deleted built-in rules so startup seeding does not re-create them.
+            self.conn.execute(
+                "INSERT OR REPLACE INTO app_settings (key, value)
+                 SELECT 'deleted_builtin_rule:' || match_type || ':' || lower(pattern), '1'
+                 FROM rules WHERE id = ?1 AND created_from = 'builtin'",
+                params![id],
+            )?;
+            self.conn
+                .execute("DELETE FROM rules WHERE id = ?1", params![id])?;
+            Ok(())
+        })
     }
 
     // -------------------------------------------------------------------------
@@ -1486,13 +1579,83 @@ impl Database {
         Ok(recs)
     }
 
-    pub fn upsert_budget(&self, category_id: i64, month: &str, limit_cents: i64) -> Result<()> {
+    /// One monthly budget per category. Upserts on `category_id`.
+    pub fn upsert_budget(&self, category_id: i64, monthly_cents: i64) -> Result<i64> {
+        if monthly_cents <= 0 {
+            return Err(FinanceError::Validation(
+                "Budget amount must be greater than zero".into(),
+            ));
+        }
+        let before: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT monthly_cents FROM budgets WHERE category_id = ?1",
+                params![category_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         self.conn.execute(
-            "INSERT INTO budgets (category_id, month, limit_cents) VALUES (?1, ?2, ?3)
-             ON CONFLICT(category_id, month) DO UPDATE SET limit_cents = excluded.limit_cents",
-            params![category_id, month, limit_cents],
+            "INSERT INTO budgets (category_id, monthly_cents) VALUES (?1, ?2)
+             ON CONFLICT(category_id) DO UPDATE SET monthly_cents = excluded.monthly_cents",
+            params![category_id, monthly_cents],
         )?;
+        let id: i64 = self.conn.query_row(
+            "SELECT id FROM budgets WHERE category_id = ?1",
+            params![category_id],
+            |r| r.get(0),
+        )?;
+        self.log_audit(
+            "upsert_budget",
+            &format!("budget:{}", id),
+            before.map(|c| c.to_string()).as_deref(),
+            Some(&monthly_cents.to_string()),
+        )?;
+        Ok(id)
+    }
+
+    pub fn delete_budget(&self, category_id: i64) -> Result<()> {
+        let before: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT monthly_cents FROM budgets WHERE category_id = ?1",
+                params![category_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        self.conn.execute(
+            "DELETE FROM budgets WHERE category_id = ?1",
+            params![category_id],
+        )?;
+        if let Some(cents) = before {
+            self.log_audit(
+                "delete_budget",
+                &format!("budget:{}", category_id),
+                Some(&cents.to_string()),
+                None,
+            )?;
+        }
         Ok(())
+    }
+
+    pub fn list_budgets(&self) -> Result<Vec<Budget>> {
+        let display = self.category_display_map()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, category_id, monthly_cents FROM budgets ORDER BY category_id")?;
+        let rows = stmt.query_map([], |r| {
+            let category_id: i64 = r.get(1)?;
+            Ok(Budget {
+                id: r.get(0)?,
+                category_id,
+                category_name: display
+                    .get(&category_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Unknown".to_string()),
+                monthly_cents: r.get(2)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
     }
 
     // -------------------------------------------------------------------------
@@ -1612,9 +1775,9 @@ impl Database {
                 t.post_date
                     .map(|d| d.format("%Y-%m-%d").to_string())
                     .unwrap_or_default(),
-                row.account_label.clone(),
-                row.merchant_name.clone().unwrap_or_default(),
-                row.category_name.clone().unwrap_or_default(),
+                csv_text_cell(&row.account_label),
+                csv_text_cell(row.merchant_name.as_deref().unwrap_or_default()),
+                csv_text_cell(row.category_name.as_deref().unwrap_or_default()),
                 row.category_kind
                     .map(|k| k.as_str().to_string())
                     .unwrap_or_default(),
@@ -1624,12 +1787,12 @@ impl Database {
                 format!("{:.2}", t.confidence),
                 t.transfer_group_id.clone().unwrap_or_default(),
                 t.is_one_off.to_string(),
-                t.reference.clone().unwrap_or_default(),
-                t.raw_description.clone(),
-                row.statement_filename.clone().unwrap_or_default(),
+                csv_text_cell(t.reference.as_deref().unwrap_or_default()),
+                csv_text_cell(&t.raw_description),
+                csv_text_cell(row.statement_filename.as_deref().unwrap_or_default()),
                 t.source_page.map(|v| v.to_string()).unwrap_or_default(),
                 t.source_line.map(|v| v.to_string()).unwrap_or_default(),
-                t.notes.clone().unwrap_or_default(),
+                csv_text_cell(t.notes.as_deref().unwrap_or_default()),
             ])?;
         }
         wtr.flush()?;
@@ -1645,19 +1808,30 @@ impl Database {
         }
         let tmp_dir = std::env::temp_dir();
         let tmp_snap = tmp_dir.join(format!("lfm_backup_{}.db", uuid::Uuid::new_v4()));
-        {
-            let mut dst = Connection::open(&tmp_snap)?;
-            let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst)?;
-            backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
-        }
-        let raw = std::fs::read(&tmp_snap)?;
-        let _ = std::fs::remove_file(&tmp_snap);
+        let snapshot = (|| -> Result<Vec<u8>> {
+            {
+                let mut dst = Connection::open(&tmp_snap)?;
+                let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst)?;
+                backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
+            }
+            Ok(std::fs::read(&tmp_snap)?)
+        })();
+        // Never leave the plaintext snapshot behind, even when the copy failed part-way.
+        remove_db_files(&tmp_snap);
+        let raw = snapshot?;
 
         let encrypted = encrypt_with_passphrase(passphrase, &raw)?;
         if let Some(parent) = dest_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(dest_path, &encrypted)?;
+        // Write-then-rename so a failed export cannot truncate an existing good backup.
+        let tmp_out = sibling_path(dest_path, ".partial");
+        if let Err(e) = std::fs::write(&tmp_out, &encrypted)
+            .and_then(|_| std::fs::rename(&tmp_out, dest_path))
+        {
+            let _ = std::fs::remove_file(&tmp_out);
+            return Err(e.into());
+        }
         Ok(encrypted.len())
     }
 
@@ -1677,13 +1851,73 @@ impl Database {
         if let Some(parent) = target_db_path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        std::fs::write(target_db_path, &raw)?;
-        let restored = Database::open(target_db_path, None)?;
-        let count: i64 =
+        // Restore into a sibling file and verify it before touching `target_db_path`, so a
+        // damaged or incompatible backup can never destroy an existing ledger.
+        let staging = sibling_path(target_db_path, ".restoring");
+        remove_db_files(&staging);
+        let verified = (|| -> Result<i64> {
+            std::fs::write(&staging, &raw)?;
+            let restored = Database::open(&staging, None)?;
+            let integrity: String =
+                restored
+                    .conn
+                    .query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+            if integrity != "ok" {
+                return Err(FinanceError::Crypto(format!(
+                    "Restored backup failed SQLite integrity check: {}",
+                    integrity
+                )));
+            }
+            let count: i64 =
+                restored
+                    .conn
+                    .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
             restored
                 .conn
-                .query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            Ok(count)
+        })();
+        let count = match verified {
+            Ok(count) => count,
+            Err(e) => {
+                remove_db_files(&staging);
+                return Err(e);
+            }
+        };
+        if let Err(e) = std::fs::rename(&staging, target_db_path) {
+            remove_db_files(&staging);
+            return Err(e.into());
+        }
+        remove_db_files(&staging);
+        // A stale WAL from the replaced database must not be replayed onto the restored one.
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let side = sibling_path(target_db_path, suffix);
+            if side.exists() {
+                std::fs::remove_file(&side)?;
+            }
+        }
         Ok(count as usize)
+    }
+}
+
+fn sibling_path(path: &Path, suffix: &str) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    name.into()
+}
+
+fn remove_db_files(path: &Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let _ = std::fs::remove_file(sibling_path(path, suffix));
+    }
+}
+
+/// Neutralise spreadsheet formula injection in free-text CSV cells.
+fn csv_text_cell(value: &str) -> String {
+    if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{}", value)
+    } else {
+        value.to_string()
     }
 }
 
@@ -1881,6 +2115,100 @@ mod tests {
     }
 
     #[test]
+    fn budgets_upsert_list_delete_and_validate() {
+        let db = Database::open_in_memory().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap()
+            .id;
+        let dining = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap()
+            .id;
+
+        assert!(db.upsert_budget(groceries, 0).is_err());
+        assert!(db.upsert_budget(groceries, -500).is_err());
+
+        let id = db.upsert_budget(groceries, 40_000).unwrap();
+        db.upsert_budget(dining, 15_000).unwrap();
+        // Upsert on the same category replaces the amount, no duplicate row.
+        let id2 = db.upsert_budget(groceries, 45_000).unwrap();
+        assert_eq!(id, id2);
+
+        let budgets = db.list_budgets().unwrap();
+        assert_eq!(budgets.len(), 2);
+        let g = budgets.iter().find(|b| b.category_id == groceries).unwrap();
+        assert_eq!(g.monthly_cents, 45_000);
+        assert_eq!(g.category_name, "Food > Groceries");
+
+        db.delete_budget(groceries).unwrap();
+        let budgets = db.list_budgets().unwrap();
+        assert_eq!(budgets.len(), 1);
+        assert_eq!(budgets[0].category_id, dining);
+
+        // Deleting the category cascades its budget away.
+        let kids = db
+            .create_category(Some(dining), "Test Child", CategoryKind::Discretionary)
+            .unwrap();
+        db.upsert_budget(kids, 9_900).unwrap();
+        db.conn()
+            .execute("DELETE FROM categories WHERE id = ?1", params![kids])
+            .unwrap();
+        assert!(db
+            .list_budgets()
+            .unwrap()
+            .iter()
+            .all(|b| b.category_id != kids));
+    }
+
+    #[test]
+    fn migration_v3_converts_legacy_monthly_budgets() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+
+        // Apply migrations 1+2 to simulate an existing pre-budgets user DB.
+        schema::migrations().to_version(&mut conn, 2).unwrap();
+        conn.execute(
+            "INSERT INTO categories (parent_id, name, kind) VALUES (NULL, 'Food', 'discretionary')",
+            [],
+        )
+        .unwrap();
+        let food_id = conn.last_insert_rowid();
+        // Legacy per-month rows: latest month wins, non-positive rows dropped.
+        conn.execute(
+            "INSERT INTO budgets (category_id, month, limit_cents) VALUES (?1, '2025-08', 30000)",
+            params![food_id],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO budgets (category_id, month, limit_cents) VALUES (?1, '2025-10', 45000)",
+            params![food_id],
+        )
+        .unwrap();
+
+        schema::migrations().to_latest(&mut conn).unwrap();
+
+        // New shape: one row per category with the latest month's limit.
+        let (cnt, cents): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), MAX(monthly_cents) FROM budgets",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!((cnt, cents), (1, 45_000));
+        // CHECK constraint present in the new schema.
+        assert!(conn
+            .execute(
+                "INSERT INTO budgets (category_id, monthly_cents) VALUES (?1, 0)",
+                params![food_id],
+            )
+            .is_err());
+    }
+
+    #[test]
     fn learning_examples_and_record_user_classification_work() {
         let db = Database::open_in_memory().unwrap();
         let acc = db
@@ -1965,5 +2293,244 @@ mod tests {
         // Deletion works.
         db.delete_learning_example(examples[0].id).unwrap();
         assert_eq!(db.count_learning_examples().unwrap(), 1);
+    }
+
+    fn audit_txn(account_id: i64, statement_id: Option<i64>, fp: &str, desc: &str, cents: i64) -> NewTransaction {
+        NewTransaction {
+            account_id,
+            statement_id,
+            txn_date: NaiveDate::from_ymd_opt(2025, 3, 10).unwrap(),
+            post_date: None,
+            amount_cents: cents,
+            raw_description: desc.into(),
+            clean_description: desc.into(),
+            merchant_id: None,
+            category_id: None,
+            category_source: CategorySource::Uncategorized,
+            confidence: 0.0,
+            transfer_group_id: None,
+            fingerprint: fp.into(),
+            reference: None,
+            fx_amount: None,
+            fx_currency: None,
+            source_page: None,
+            source_line: None,
+            merchant_city: None,
+            merchant_province: None,
+            merchant_country: None,
+        }
+    }
+
+    #[test]
+    fn search_treats_like_wildcards_literally() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "0001", None, "CAD")
+            .unwrap();
+        db.insert_transaction_dedup(&audit_txn(acc.id, None, "fp-a", "SAVE 50% STORE", -100))
+            .unwrap();
+        db.insert_transaction_dedup(&audit_txn(acc.id, None, "fp-b", "PLAIN SHOP", -200))
+            .unwrap();
+        db.insert_transaction_dedup(&audit_txn(acc.id, None, "fp-c", "A_B MART", -300))
+            .unwrap();
+        let find = |q: &str| {
+            db.query_transactions(&TransactionFilter {
+                search: Some(q.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .len()
+        };
+        assert_eq!(find("%"), 1);
+        assert_eq!(find("_"), 1);
+        assert_eq!(find("50%"), 1);
+        assert_eq!(find("shop"), 1);
+    }
+
+    #[test]
+    fn delete_statement_removes_snapshot_and_unlinks_surviving_transfer_leg() {
+        let db = Database::open_in_memory().unwrap();
+        let cheq = db
+            .upsert_account("RBC", AccountType::Chequing, "0001", None, "CAD")
+            .unwrap();
+        let sav = db
+            .upsert_account("RBC", AccountType::Savings, "0002", None, "CAD")
+            .unwrap();
+        let d1 = NaiveDate::from_ymd_opt(2025, 3, 1).unwrap();
+        let d2 = NaiveDate::from_ymd_opt(2025, 3, 31).unwrap();
+        let st_cheq = db
+            .insert_statement(cheq.id, "sha-cheq", d1, d2, Some(0), Some(-5000), true, "v1", "c.pdf", None)
+            .unwrap();
+        let st_sav = db
+            .insert_statement(sav.id, "sha-sav", d1, d2, Some(0), Some(5000), true, "v1", "s.pdf", None)
+            .unwrap();
+        db.record_balance_snapshot(Some(cheq.id), None, d2, -5000, "statement", None, None)
+            .unwrap();
+        db.record_balance_snapshot(Some(sav.id), None, d2, 5000, "statement", None, None)
+            .unwrap();
+        let out_id = db
+            .insert_transaction_dedup(&audit_txn(cheq.id, Some(st_cheq), "fp-out", "TRANSFER OUT", -5000))
+            .unwrap()
+            .unwrap();
+        let in_id = db
+            .insert_transaction_dedup(&audit_txn(sav.id, Some(st_sav), "fp-in", "TRANSFER IN", 5000))
+            .unwrap()
+            .unwrap();
+        db.set_transaction_transfer_group(out_id, Some("grp-1")).unwrap();
+        db.set_transaction_transfer_group(in_id, Some("grp-1")).unwrap();
+
+        db.delete_statement(st_cheq).unwrap();
+
+        assert!(db.get_transaction(out_id).unwrap().is_none());
+        let survivor = db.get_transaction(in_id).unwrap().unwrap();
+        assert_eq!(survivor.transfer_group_id, None);
+        let snaps = db.list_balance_snapshots().unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].account_id, Some(sav.id));
+        assert_eq!(db.list_statements().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn failed_split_update_keeps_existing_splits() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "0001", None, "CAD")
+            .unwrap();
+        let id = db
+            .insert_transaction_dedup(&audit_txn(acc.id, None, "fp-split", "MIXED BASKET", -1000))
+            .unwrap()
+            .unwrap();
+        let cats = db.list_categories().unwrap();
+        db.set_transaction_splits(id, &[(cats[0].id, -600, None), (cats[1].id, -400, None)])
+            .unwrap();
+        // Second leg references a category that does not exist -> FK failure after the delete.
+        let res = db.set_transaction_splits(id, &[(cats[0].id, -500, None), (9_999_999, -500, None)]);
+        assert!(res.is_err());
+        let splits = db.get_transaction_splits(id).unwrap();
+        assert_eq!(splits.len(), 2);
+        assert_eq!(splits[0].amount_cents, -600);
+    }
+
+    #[test]
+    fn deleted_builtin_rule_is_not_resurrected_on_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ledger.db");
+        let rule_id = {
+            let db = Database::open(&path, None).unwrap();
+            let rule = db
+                .list_rules()
+                .unwrap()
+                .into_iter()
+                .find(|r| r.pattern == "BEST BUY" && r.created_from == "builtin")
+                .expect("built-in BEST BUY rule seeded");
+            db.delete_rule(rule.id).unwrap();
+            rule.id
+        };
+        let db = Database::open(&path, None).unwrap();
+        let rules = db.list_rules().unwrap();
+        assert!(rules.iter().all(|r| r.id != rule_id && r.pattern != "BEST BUY"));
+        // Other built-in rules are still present.
+        assert!(rules.iter().any(|r| r.pattern == "SEPHORA"));
+    }
+
+    #[test]
+    fn csv_export_neutralises_formula_cells_but_keeps_amounts_numeric() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "0001", None, "CAD")
+            .unwrap();
+        let id = db
+            .insert_transaction_dedup(&audit_txn(acc.id, None, "fp-csv", "=HYPERLINK(\"http://x\",\"y\")", -1234))
+            .unwrap()
+            .unwrap();
+        db.set_transaction_notes(id, Some("@SUM(A1)")).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("ledger.csv");
+        assert_eq!(db.export_ledger_csv(&out).unwrap(), 1);
+        let mut rdr = csv::Reader::from_path(&out).unwrap();
+        let headers = rdr.headers().unwrap().clone();
+        let rec = rdr.records().next().unwrap().unwrap();
+        let col = |name: &str| rec[headers.iter().position(|h| h == name).unwrap()].to_string();
+        assert_eq!(col("raw_description"), "'=HYPERLINK(\"http://x\",\"y\")");
+        assert_eq!(col("notes"), "'@SUM(A1)");
+        assert_eq!(col("amount_cad"), "-12.34");
+        assert_eq!(col("amount_cents"), "-1234");
+    }
+
+    #[test]
+    fn restore_never_damages_existing_target_and_clears_stale_wal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "0001", None, "CAD")
+            .unwrap();
+        db.insert_transaction_dedup(&audit_txn(acc.id, None, "fp-bk", "BACKED UP", -100))
+            .unwrap();
+        let enc = tmp.path().join("b.tally.enc");
+        db.export_encrypted_backup(&enc, "passphrase-1").unwrap();
+        assert!(!tmp.path().join("b.tally.enc.partial").exists());
+
+        let target = tmp.path().join("live.db");
+        std::fs::write(&target, b"existing ledger bytes").unwrap();
+
+        // Wrong passphrase and corrupted archives leave the existing target untouched.
+        assert!(Database::restore_encrypted_backup(&enc, "wrong-pass", &target).is_err());
+        let mut corrupt = std::fs::read(&enc).unwrap();
+        let mid = corrupt.len() / 2;
+        corrupt[mid] ^= 0x01;
+        let bad = tmp.path().join("bad.tally.enc");
+        std::fs::write(&bad, &corrupt).unwrap();
+        assert!(Database::restore_encrypted_backup(&bad, "passphrase-1", &target).is_err());
+        // Authentic archive whose payload is not a usable database.
+        let junk = tmp.path().join("junk.tally.enc");
+        let mut payload = b"SQLite format 3\0".to_vec();
+        payload.extend_from_slice(&[0xAB; 4096]);
+        std::fs::write(&junk, encrypt_with_passphrase("passphrase-1", &payload).unwrap()).unwrap();
+        assert!(Database::restore_encrypted_backup(&junk, "passphrase-1", &target).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), b"existing ledger bytes");
+        assert!(!tmp.path().join("live.db.restoring").exists());
+
+        // A stale WAL beside the target must not survive a successful restore.
+        std::fs::write(tmp.path().join("live.db-wal"), b"stale wal").unwrap();
+        let count = Database::restore_encrypted_backup(&enc, "passphrase-1", &target).unwrap();
+        assert_eq!(count, 1);
+        assert!(!tmp.path().join("live.db.restoring").exists());
+        let reopened = Database::open(&target, None).unwrap();
+        let rows = reopened
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].txn.raw_description, "BACKED UP");
+    }
+
+    #[test]
+    fn user_override_of_builtin_rule_survives_reopen() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("ledger.db");
+        let fitness = {
+            let db = Database::open(&path, None).unwrap();
+            let fitness = db
+                .find_category_by_path("Health > Fitness & Wellness")
+                .unwrap()
+                .unwrap()
+                .id;
+            assert!(db
+                .list_rules()
+                .unwrap()
+                .iter()
+                .any(|r| r.pattern == "DENTAL" && r.created_from == "builtin"));
+            db.upsert_user_rule("DENTAL", RuleMatchType::Contains, None, None, None, fitness, 120, "user")
+                .unwrap();
+            fitness
+        };
+        let db = Database::open(&path, None).unwrap();
+        let rule = db
+            .list_rules()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.pattern == "DENTAL")
+            .expect("DENTAL rule kept");
+        assert_eq!(rule.category_id, fitness);
+        assert_eq!(rule.created_from, "user");
     }
 }
