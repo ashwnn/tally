@@ -25,18 +25,39 @@ pub struct CashFlowSummary {
     pub runway_months: Option<f64>,
 }
 
-/// Compute monthly and trailing 12-month cash flow from `v_monthly_cash_flow` (transfers excluded, splits honored),
-/// along with liquid assets and emergency runway in months.
+/// Compute monthly and trailing 12-month cash flow over `v_effective_transactions` (transfers excluded,
+/// splits honored), along with liquid assets and emergency runway in months.
+/// Inflows in essential/discretionary categories are refunds that offset that category's spending
+/// (floored at zero per category-month) instead of counting as income. Uncategorized inflows on
+/// liability accounts (card payments/credits) are not income.
 pub fn compute_cash_flow(
     db: &Database,
     essential_monthly_burn_cents: i64,
 ) -> Result<CashFlowSummary> {
     let mut stmt = db.conn().prepare(
         "SELECT month,
-                COALESCE(income_cents, 0),
-                COALESCE(spending_cents, 0),
-                COALESCE(essential_spending_cents, 0)
-         FROM v_monthly_cash_flow
+                SUM(MAX(income, 0)),
+                SUM(MAX(spend, 0)),
+                SUM(CASE WHEN kind = 'essential' THEN MAX(spend, 0) ELSE 0 END)
+         FROM (
+             SELECT e.month AS month,
+                    COALESCE(c.kind, 'discretionary') AS kind,
+                    SUM(CASE
+                        WHEN c.kind = 'income' THEN e.amount_cents
+                        WHEN c.id IS NULL AND e.amount_cents > 0 AND a.is_asset = 1 THEN e.amount_cents
+                        ELSE 0 END) AS income,
+                    SUM(CASE
+                        WHEN c.kind IN ('essential', 'discretionary') THEN -e.amount_cents
+                        WHEN c.id IS NULL AND e.amount_cents < 0 THEN -e.amount_cents
+                        ELSE 0 END) AS spend
+             FROM v_effective_transactions e
+             INNER JOIN accounts a ON a.id = e.account_id
+             LEFT JOIN categories c ON c.id = e.category_id
+             WHERE e.transfer_group_id IS NULL
+               AND COALESCE(c.kind, 'discretionary') != 'transfer'
+             GROUP BY e.month, e.category_id
+         )
+         GROUP BY month
          ORDER BY month ASC",
     )?;
 
@@ -213,5 +234,66 @@ mod tests {
         assert_eq!(summary.trailing_12m_avg_monthly_savings_cents, 250_000);
         assert_eq!(summary.liquid_assets_cents, 1_400_000);
         assert!((summary.runway_months.unwrap() - 7.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn cashflow_nets_refunds_against_spending_and_ignores_card_credits() {
+        let db = Database::open_in_memory().unwrap();
+        let chq = db
+            .upsert_account("RBC", AccountType::Chequing, "3333", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Amex", AccountType::ChargeCard, "1005", None, "CAD")
+            .unwrap();
+        let payroll = db
+            .find_category_by_path("Income > Payroll & Salary")
+            .unwrap()
+            .unwrap();
+        let shopping = db
+            .find_category_by_path("Shopping > General Shopping")
+            .unwrap()
+            .unwrap();
+        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+
+        let add = |account_id: i64, date: &str, amt: i64, cat_id: Option<i64>, fp: &str| {
+            db.insert_transaction_dedup(&NewTransaction {
+                account_id,
+                statement_id: None,
+                txn_date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
+                post_date: None,
+                amount_cents: amt,
+                raw_description: fp.to_string(),
+                clean_description: fp.to_string(),
+                merchant_id: None,
+                category_id: cat_id,
+                category_source: CategorySource::User,
+                confidence: 1.0,
+                transfer_group_id: None,
+                fingerprint: fp.to_string(),
+                reference: None,
+                fx_amount: None,
+                fx_currency: None,
+                source_page: None,
+                source_line: None,
+                merchant_city: None,
+                merchant_province: None,
+                merchant_country: None,
+            })
+            .unwrap();
+        };
+
+        add(chq.id, "2025-01-01", 300_000, Some(payroll.id), "rf-pay");
+        add(card.id, "2025-01-05", -20_000, Some(shopping.id), "rf-buy");
+        add(card.id, "2025-01-09", 5_000, Some(shopping.id), "rf-ret");
+        // A refund larger than the month's spend in its category cannot make spending negative.
+        add(card.id, "2025-01-10", 9_000, Some(groceries.id), "rf-groc");
+        // Uncategorized card credit (e.g. an unmatched payment) is not income.
+        add(card.id, "2025-01-20", 50_000, None, "rf-cardpay");
+
+        let summary = compute_cash_flow(&db, 0).unwrap();
+        assert_eq!(summary.monthly.len(), 1);
+        assert_eq!(summary.monthly[0].income_cents, 300_000);
+        assert_eq!(summary.monthly[0].spending_cents, 15_000);
+        assert_eq!(summary.monthly[0].saved_cents, 285_000);
     }
 }

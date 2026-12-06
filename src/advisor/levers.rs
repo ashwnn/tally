@@ -96,7 +96,6 @@ pub fn compute_levers(
                  INNER JOIN categories c ON c.id = e.category_id
                  WHERE e.transfer_group_id IS NULL
                    AND c.kind = 'discretionary'
-                   AND e.amount_cents < 0
                  GROUP BY e.category_id, e.month",
             )?;
             let rows = stmt.query_map([], |r| {
@@ -569,5 +568,64 @@ mod tests {
             .iter()
             .filter(|l| l.monthly_savings_delta_cents > 0)
             .any(|l| l.months_saved >= 1));
+    }
+
+    #[test]
+    fn category_levers_net_refunds() {
+        let db = Database::open_in_memory().unwrap();
+        let card = db
+            .upsert_account("Amex", AccountType::ChargeCard, "1008", None, "CAD")
+            .unwrap();
+        let dining = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap();
+        let add = |date: &str, amt: i64, fp: &str| {
+            db.insert_transaction_dedup(&NewTransaction {
+                account_id: card.id,
+                statement_id: None,
+                txn_date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
+                post_date: None,
+                amount_cents: amt,
+                raw_description: fp.to_string(),
+                clean_description: fp.to_string(),
+                merchant_id: None,
+                category_id: Some(dining.id),
+                category_source: CategorySource::User,
+                confidence: 1.0,
+                transfer_group_id: None,
+                fingerprint: fp.to_string(),
+                reference: None,
+                fx_amount: None,
+                fx_currency: None,
+                source_page: None,
+                source_line: None,
+                merchant_city: None,
+                merchant_province: None,
+                merchant_country: None,
+            })
+            .unwrap();
+        };
+        // January nets to $150 after a $450 refund; February and March are $400 each.
+        add("2025-01-05", -60_000, "lr1");
+        add("2025-01-20", 45_000, "lr2");
+        add("2025-02-05", -40_000, "lr3");
+        add("2025-03-05", -40_000, "lr4");
+
+        let goal = Goal {
+            id: 1,
+            name: "Test".into(),
+            target_cents: 5_000_000,
+            target_date: NaiveDate::from_ymd_opt(2027, 1, 1).unwrap(),
+            monthly_contribution_cents: 0,
+            assumptions: GoalAssumptions::default(),
+        };
+        let levers = compute_levers(&db, &goal, 0, 100_000, NaiveDate::from_ymd_opt(2025, 3, 31).unwrap())
+            .unwrap();
+        let low = levers
+            .iter()
+            .find(|l| l.kind == LeverKind::CategoryCutToSixMonthLow)
+            .unwrap();
+        assert_eq!(low.monthly_savings_delta_cents, 31_667 - 15_000);
     }
 }

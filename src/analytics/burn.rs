@@ -42,7 +42,8 @@ pub struct BurnReport {
 }
 
 /// Deterministically compute monthly and window-averaged burn metrics over `v_effective_transactions`.
-/// Transfers and savings contributions are always excluded.
+/// Transfers and savings contributions are always excluded; refunds offset their category's
+/// spend for the month (floored at zero), matching `compute_cash_flow`.
 pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
     let categories = db.list_categories()?;
     let cat_map: HashMap<i64, Category> = categories.into_iter().map(|c| (c.id, c)).collect();
@@ -81,6 +82,8 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
     let mut gross_by_month: HashMap<String, i64> = HashMap::new();
     let mut essential_by_month: HashMap<String, i64> = HashMap::new();
     let mut trimmed_by_month: HashMap<String, i64> = HashMap::new();
+    let mut net_by_month_cat: HashMap<(String, Option<i64>), (CategoryKind, i64, i64)> =
+        HashMap::new();
 
     {
         let mut stmt = db.conn().prepare(
@@ -89,7 +92,7 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
              LEFT JOIN categories c ON c.id = e.category_id
              WHERE e.transfer_group_id IS NULL
                AND COALESCE(c.kind, 'discretionary') != 'transfer'
-               AND e.amount_cents < 0",
+               AND (e.amount_cents < 0 OR c.id IS NOT NULL)",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -119,23 +122,34 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
                 }
             };
 
-            if kind == CategoryKind::Transfer || kind == CategoryKind::Savings || is_excluded {
+            // Only essential and discretionary outflows are spending, matching cash flow and
+            // spending analytics (income reversals, savings and transfers are not burn).
+            if !matches!(kind, CategoryKind::Essential | CategoryKind::Discretionary) || is_excluded
+            {
                 continue;
             }
 
+            // Refunds (inflows) offset their category's spend within the month.
             let outflow = -amount_cents;
-            *gross_by_month.entry(month.clone()).or_insert(0) += outflow;
-
-            if kind == CategoryKind::Essential {
-                *essential_by_month.entry(month.clone()).or_insert(0) += outflow;
-            }
-
             let is_outlier = window.outlier_threshold_cents > 0
                 && amount_cents.abs() >= window.outlier_threshold_cents;
+            let entry = net_by_month_cat
+                .entry((month, category_id))
+                .or_insert((kind, 0, 0));
+            entry.1 += outflow;
             if !is_one_off && !is_outlier {
-                *trimmed_by_month.entry(month).or_insert(0) += outflow;
+                entry.2 += outflow;
             }
         }
+    }
+
+    for ((month, _), (kind, gross, trimmed)) in net_by_month_cat {
+        let gross = gross.max(0);
+        if kind == CategoryKind::Essential {
+            *essential_by_month.entry(month.clone()).or_insert(0) += gross;
+        }
+        *gross_by_month.entry(month.clone()).or_insert(0) += gross;
+        *trimmed_by_month.entry(month).or_insert(0) += trimmed.max(0);
     }
 
     let mut full_series: Vec<MonthlyBurnPoint> = Vec::with_capacity(active_months.len());
@@ -424,6 +438,62 @@ mod tests {
         .unwrap();
         assert_eq!(excluded_report.monthly_series[0].gross_cents, 100_000);
         assert_eq!(excluded_report.monthly_series[2].gross_cents, 25_000);
+    }
+
+    #[test]
+    fn burn_ignores_outflows_in_income_categories() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("RBC", AccountType::Chequing, "9012", None, "CAD")
+            .unwrap();
+        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let payroll = db
+            .find_category_by_path("Income > Payroll & Salary")
+            .unwrap()
+            .unwrap();
+
+        insert_txn(&db, acc.id, "2025-01-05", -10_000, Some(groceries.id), None, false, "inc-g");
+        // Payroll correction (money out in an income category) is not spending.
+        insert_txn(&db, acc.id, "2025-01-06", -20_000, Some(payroll.id), None, false, "inc-p");
+
+        let report = compute_burn(&db, &BurnWindow::default()).unwrap();
+        assert_eq!(report.monthly_series.len(), 1);
+        assert_eq!(report.monthly_series[0].gross_cents, 10_000);
+        assert_eq!(report.gross_monthly_cents, 10_000);
+    }
+
+    #[test]
+    fn burn_nets_refunds_per_category_month() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("Amex", AccountType::ChargeCard, "1006", None, "CAD")
+            .unwrap();
+        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let shopping = db
+            .find_category_by_path("Shopping > General Shopping")
+            .unwrap()
+            .unwrap();
+
+        insert_txn(&db, acc.id, "2025-01-05", -30_000, Some(shopping.id), None, false, "rf-s1");
+        insert_txn(&db, acc.id, "2025-01-08", 10_000, Some(shopping.id), None, false, "rf-s2");
+        insert_txn(&db, acc.id, "2025-01-09", -5_000, Some(groceries.id), None, false, "rf-g1");
+        insert_txn(&db, acc.id, "2025-02-03", -4_000, Some(groceries.id), None, false, "rf-g2");
+        // Refund of a January purchase landing in February cannot push February below zero.
+        insert_txn(&db, acc.id, "2025-02-04", 6_000, Some(shopping.id), None, false, "rf-s3");
+        // Uncategorized card credit is not a refund of anything.
+        insert_txn(&db, acc.id, "2025-02-05", 50_000, None, None, false, "rf-pay");
+
+        let report = compute_burn(&db, &BurnWindow::default()).unwrap();
+        assert_eq!(report.monthly_series.len(), 2);
+        assert_eq!(report.monthly_series[0].gross_cents, 25_000);
+        assert_eq!(report.monthly_series[0].essential_cents, 5_000);
+        assert_eq!(report.monthly_series[0].trimmed_cents, 25_000);
+        assert_eq!(report.monthly_series[1].gross_cents, 4_000);
+
+        let cf = crate::analytics::cashflow::compute_cash_flow(&db, 0).unwrap();
+        assert_eq!(cf.monthly[0].spending_cents, 25_000);
+        assert_eq!(cf.monthly[1].spending_cents, 4_000);
+        assert_eq!(cf.monthly[1].income_cents, 0);
     }
 
     #[test]

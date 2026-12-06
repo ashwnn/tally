@@ -8,8 +8,9 @@ use crate::analytics::recurring::{detect_recurring, RecurringCharge};
 use crate::analytics::spending::{
     compute_month_bridge, compute_spending_breakdown, MonthBridge, SpendingBreakdown,
 };
+use crate::categorize::local_runtime::LlamaOpenAiClient;
 use crate::categorize::ollama::OllamaClient;
-use crate::config::AppConfig;
+use crate::config::{AiBackendMode, AppConfig};
 use crate::crypto::sha256_hex;
 use crate::db::Database;
 use crate::error::Result;
@@ -127,6 +128,48 @@ static CURRENCY_OR_PCT_IN_STR_RE: Lazy<Regex> = Lazy::new(|| {
 static NUMERIC_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"[+-]?\$[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?%?").unwrap()
 });
+
+/// Loopback-only chat backend for advisor phrasing, honoring the configured AI backend mode.
+enum AdvisorLlm {
+    LlamaCpp(LlamaOpenAiClient),
+    Ollama(OllamaClient, String),
+}
+
+impl AdvisorLlm {
+    fn connect(config: &AppConfig) -> Option<Self> {
+        let llama = || {
+            LlamaOpenAiClient::from_config(config)
+                .ok()
+                .filter(|c| c.health_check().is_ok())
+                .map(AdvisorLlm::LlamaCpp)
+        };
+        let ollama = || {
+            OllamaClient::new(config)
+                .ok()
+                .map(|c| AdvisorLlm::Ollama(c, config.ollama_model.clone()))
+        };
+        match config.ai_backend {
+            AiBackendMode::InAppMicroModel => None,
+            AiBackendMode::Ollama => ollama(),
+            AiBackendMode::ManagedLlamaCpp => llama(),
+            AiBackendMode::Auto => llama().or_else(ollama),
+        }
+    }
+
+    fn model(&self) -> String {
+        match self {
+            AdvisorLlm::LlamaCpp(c) => c.model_name().to_string(),
+            AdvisorLlm::Ollama(_, model) => model.clone(),
+        }
+    }
+
+    fn chat_plain(&self, system_prompt: &str, user_payload: &str) -> Result<String> {
+        match self {
+            AdvisorLlm::LlamaCpp(c) => c.chat_plain(system_prompt, user_payload),
+            AdvisorLlm::Ollama(c, _) => c.chat_plain(system_prompt, user_payload),
+        }
+    }
+}
 
 /// Build the complete deterministic JSON brief fed to either the local LLM or the deterministic formatter.
 pub fn build_advisor_brief(
@@ -293,11 +336,20 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
                 // If token begins with '-' right after a digit (e.g. "3-5" range), skip '-' sign interpretation
                 // by ensuring range expressions still inspect the positive number cleanly.
             }
-            if end < bytes.len() {
-                let next = bytes[end];
-                if next.is_ascii_alphanumeric() {
+            // Currency amounts stay checked even with a magnitude suffix ("$250k", "$1.2M").
+            let mut scale = 1.0;
+            if end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+                if !tok.contains('$') {
                     continue;
                 }
+                let suffix_ends = bytes
+                    .get(end + 1)
+                    .map_or(true, |b| !b.is_ascii_alphanumeric());
+                scale = match bytes[end].to_ascii_lowercase() {
+                    b'k' if suffix_ends => 1e3,
+                    b'm' if suffix_ends => 1e6,
+                    _ => 1.0,
+                };
             }
 
             // Handle range dash mistake: if token starts with '-' and previous char was digit/space?
@@ -306,11 +358,12 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
             let Some(val) = parse_token_magnitude(tok) else {
                 continue;
             };
+            let shown = if scale > 1.0 { &line_no_ord[start..=end] } else { tok };
 
-            if is_float_grounded(val, &grounded_floats) {
-                grounded_numbers.push(tok.to_string());
+            if is_float_grounded(val * scale, &grounded_floats) {
+                grounded_numbers.push(shown.to_string());
             } else {
-                ungrounded_numbers.push(tok.to_string());
+                ungrounded_numbers.push(shown.to_string());
             }
         }
     }
@@ -459,8 +512,9 @@ pub fn generate_recommendations(
     let deterministic_text = format_deterministic_recommendations(&brief);
 
     let (final_text, model_used, status) = if use_ollama {
-        match OllamaClient::new(config) {
-            Ok(client) => {
+        match AdvisorLlm::connect(config) {
+            Some(client) => {
+                let model = client.model();
                 let user_payload = format!(
                     "Goal & Ledger JSON Brief:\n{}\n\nProduce 3-5 ranked plain-language recommendations citing ONLY numbers from this JSON.",
                     brief_json
@@ -469,7 +523,7 @@ pub fn generate_recommendations(
                     Ok(reply) => {
                         let check = validate_numbers_against_brief(&reply, &brief_json);
                         if check.valid && !reply.trim().is_empty() {
-                            (reply, config.ollama_model.clone(), "verified".to_string())
+                            (reply, model, "verified".to_string())
                         } else {
                             let retry_payload = format!(
                                 "{}\n\nIMPORTANT CORRECTION: Your previous draft used numbers not present in the JSON brief ({}). Rewrite using ONLY exact numbers from the JSON brief.",
@@ -481,11 +535,11 @@ pub fn generate_recommendations(
                                     if validate_numbers_against_brief(&reply2, &brief_json).valid
                                         && !reply2.trim().is_empty() =>
                                 {
-                                    (reply2, config.ollama_model.clone(), "verified".to_string())
+                                    (reply2, model, "verified".to_string())
                                 }
                                 _ => (
                                     deterministic_text,
-                                    config.ollama_model.clone(),
+                                    model,
                                     "grounded_fallback".to_string(),
                                 ),
                             }
@@ -498,7 +552,7 @@ pub fn generate_recommendations(
                     ),
                 }
             }
-            Err(_) => (
+            None => (
                 deterministic_text,
                 "deterministic".to_string(),
                 "deterministic".to_string(),
@@ -710,7 +764,7 @@ pub fn answer_freeform_question(
         question, bundle_json
     );
 
-    let Ok(client) = OllamaClient::new(config) else {
+    let Some(client) = AdvisorLlm::connect(config) else {
         return Ok(deterministic);
     };
 
@@ -918,11 +972,12 @@ fn resolve_question_bridge(
     let q_lower = question.to_lowercase();
     if let Some(m_num) = extract_mentioned_month_num(&q_lower) {
         let suffix = format!("-{:02}", m_num);
-        if let Some(idx) = cash_flow
-            .monthly
-            .iter()
-            .rposition(|m| m.month.ends_with(&suffix))
-        {
+        // An explicit `YYYY-MM` pins the year; a bare month name means its latest occurrence.
+        let explicit_ym = ISO_DATE_RE.find(&q_lower).map(|m| &m.as_str()[..7]);
+        if let Some(idx) = cash_flow.monthly.iter().rposition(|m| match explicit_ym {
+            Some(ym) => m.month == ym,
+            None => m.month.ends_with(&suffix),
+        }) {
             if idx > 0 {
                 return Ok(Some(compute_month_bridge(
                     db,
@@ -1043,6 +1098,11 @@ mod tests {
         assert!(res_bad.ungrounded_numbers.iter().any(|s| s == "12"));
         assert!(res_bad.ungrounded_numbers.iter().any(|s| s.contains("9.5")));
         assert!(res_bad.ungrounded_numbers.iter().any(|s| s == "99"));
+
+        // Abbreviated currency amounts are still validated instead of being skipped.
+        assert!(validate_numbers_against_brief("Reach $100k with qwen2.5:7b.", &brief).valid);
+        let res_k = validate_numbers_against_brief("Reach $999k soon.", &brief);
+        assert_eq!(res_k.ungrounded_numbers, vec!["$999k".to_string()]);
     }
 
     #[test]
@@ -1089,6 +1149,8 @@ mod tests {
             .unwrap();
         };
 
+        add("2024-10-05", -10_000, dining.id, "oct24-d");
+        add("2024-11-05", -30_000, dining.id, "nov24-d");
         add("2025-09-01", 500_000, payroll.id, "sep-p");
         add("2025-09-10", -40_000, dining.id, "sep-d");
         add("2025-10-01", 500_000, payroll.id, "oct-p");
@@ -1129,5 +1191,14 @@ mod tests {
         let answer = answer_freeform_question(&db, &cfg, "Why did October cost more?", false).unwrap();
         assert!(answer.contains("2025-09 -> 2025-10"));
         assert!(answer.contains("Food > Restaurants"));
+
+        // An explicit year-month selects that month rather than the latest month with the same number.
+        let answer = answer_freeform_question(&db, &cfg, "Why was 2024-11 expensive?", false).unwrap();
+        assert!(answer.contains("2024-10 -> 2024-11"));
+
+        // The in-app micro-model cannot chat, so the advisor must not call out to another backend.
+        let mut in_app_cfg = cfg.clone();
+        in_app_cfg.ai_backend = AiBackendMode::InAppMicroModel;
+        assert!(AdvisorLlm::connect(&in_app_cfg).is_none());
     }
 }

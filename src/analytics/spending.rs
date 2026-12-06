@@ -156,22 +156,22 @@ pub struct DetailedSpendingAnalysis {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum MerchantKey {
+pub(crate) enum MerchantKey {
     Id(i64),
     Description(String),
 }
 
-struct CategoryAgg {
-    kind: CategoryKind,
-    spend_cents: i64,
-    txn_ids: HashSet<i64>,
+pub(crate) struct CategoryAgg {
+    pub kind: CategoryKind,
+    pub spend_cents: i64,
+    pub txn_ids: HashSet<i64>,
 }
 
-struct MerchantAgg {
-    merchant_id: Option<i64>,
-    merchant_name: String,
-    spend_cents: i64,
-    txn_ids: HashSet<i64>,
+pub(crate) struct MerchantAgg {
+    pub merchant_id: Option<i64>,
+    pub merchant_name: String,
+    pub spend_cents: i64,
+    pub txn_ids: HashSet<i64>,
 }
 
 struct AccountAgg {
@@ -197,17 +197,18 @@ struct TxnAgg {
     cat_spend: HashMap<Option<i64>, i64>,
 }
 
-struct EffectiveSpendRow {
-    txn_id: i64,
-    account_id: i64,
-    account_label: String,
-    txn_date: NaiveDate,
-    month: String,
-    cat_id: Option<i64>,
-    kind: CategoryKind,
-    merchant_id: Option<i64>,
-    merchant_label: String,
-    spend_cents: i64,
+#[derive(Clone)]
+pub(crate) struct EffectiveSpendRow {
+    pub txn_id: i64,
+    pub account_id: i64,
+    pub account_label: String,
+    pub txn_date: NaiveDate,
+    pub month: String,
+    pub cat_id: Option<i64>,
+    pub kind: CategoryKind,
+    pub merchant_id: Option<i64>,
+    pub merchant_label: String,
+    pub spend_cents: i64,
 }
 
 /// Compute spending rankings by category and merchant over `[start_date, end_date]`
@@ -232,8 +233,14 @@ fn compute_spending_breakdown_filtered(
     }
 
     let duration_days = (filter.end_date - filter.start_date).num_days() + 1;
-    let prev_end = filter.start_date - Duration::days(1);
-    let prev_start = prev_end - Duration::days(duration_days - 1);
+    let (Some(prev_end), Some(prev_start)) = (
+        filter.start_date.checked_sub_signed(Duration::days(1)),
+        filter
+            .start_date
+            .checked_sub_signed(Duration::days(duration_days)),
+    ) else {
+        return Err(FinanceError::Validation("date range is out of bounds".into()));
+    };
 
     let cat_labels = db.category_display_map()?;
     let curr_rows = query_filtered_window_rows(db, filter.start_date, filter.end_date, filter)?;
@@ -272,8 +279,14 @@ pub fn compute_detailed_spending_analysis(
 
     let duration_days = (filter.end_date - filter.start_date).num_days() + 1;
     let duration_days_usize = duration_days as usize;
-    let prev_end = filter.start_date - Duration::days(1);
-    let prev_start = prev_end - Duration::days(duration_days - 1);
+    let (Some(prev_end), Some(prev_start)) = (
+        filter.start_date.checked_sub_signed(Duration::days(1)),
+        filter
+            .start_date
+            .checked_sub_signed(Duration::days(duration_days)),
+    ) else {
+        return Err(FinanceError::Validation("date range is out of bounds".into()));
+    };
 
     let cat_labels = db.category_display_map()?;
     let curr_rows = query_filtered_window_rows(db, filter.start_date, filter.end_date, filter)?;
@@ -283,6 +296,12 @@ pub fn compute_detailed_spending_analysis(
     let (curr_cats, curr_merchants, total_spend_cents) = aggregate_cats_and_merchants(&curr_rows);
     let (prev_cats, prev_merchants, prev_total_spend_cents) =
         aggregate_cats_and_merchants(&prev_rows);
+    let essential_cents: i64 = curr_cats
+        .values()
+        .filter(|c| c.kind == CategoryKind::Essential)
+        .map(|c| c.spend_cents)
+        .sum();
+    let discretionary_cents = total_spend_cents - essential_cents;
 
     let breakdown = build_spending_breakdown(
         filter.start_date,
@@ -298,32 +317,32 @@ pub fn compute_detailed_spending_analysis(
     );
 
     // Essential vs Discretionary, per-transaction metrics, monthly trend, accounts, and daily series
-    let mut essential_cents = 0i64;
-    let mut discretionary_cents = 0i64;
     let mut curr_txns: HashMap<i64, TxnAgg> = HashMap::new();
     let mut monthly_aggs: BTreeMap<String, MonthAgg> = BTreeMap::new();
     let mut curr_accounts: HashMap<i64, AccountAgg> = HashMap::new();
     let mut daily_curr = vec![0i64; duration_days_usize];
 
+    let mut cat_kinds: HashMap<Option<i64>, CategoryKind> = HashMap::new();
+
     for row in &curr_rows {
-        match row.kind {
-            CategoryKind::Essential => essential_cents += row.spend_cents,
-            _ => discretionary_cents += row.spend_cents,
+        let is_purchase = row.spend_cents > 0;
+        cat_kinds.insert(row.cat_id, row.kind);
+
+        // Per-transaction aggregate (respects splits as a single transaction); refunds are not purchases.
+        if is_purchase {
+            let txn_entry = curr_txns.entry(row.txn_id).or_insert_with(|| TxnAgg {
+                txn_id: row.txn_id,
+                txn_date: row.txn_date,
+                merchant_name: row.merchant_label.clone(),
+                account_label: row.account_label.clone(),
+                total_spend_cents: 0,
+                cat_spend: HashMap::new(),
+            });
+            txn_entry.total_spend_cents += row.spend_cents;
+            *txn_entry.cat_spend.entry(row.cat_id).or_insert(0) += row.spend_cents;
         }
 
-        // Per-transaction aggregate (respects splits as a single transaction)
-        let txn_entry = curr_txns.entry(row.txn_id).or_insert_with(|| TxnAgg {
-            txn_id: row.txn_id,
-            txn_date: row.txn_date,
-            merchant_name: row.merchant_label.clone(),
-            account_label: row.account_label.clone(),
-            total_spend_cents: 0,
-            cat_spend: HashMap::new(),
-        });
-        txn_entry.total_spend_cents += row.spend_cents;
-        *txn_entry.cat_spend.entry(row.cat_id).or_insert(0) += row.spend_cents;
-
-        // Monthly trend aggregate
+        // Monthly trend aggregate (totals derived from refund-netted category spend below)
         let m_entry = monthly_aggs
             .entry(row.month.clone())
             .or_insert_with(|| MonthAgg {
@@ -333,12 +352,9 @@ pub fn compute_detailed_spending_analysis(
                 txn_ids: HashSet::new(),
                 cat_spend: HashMap::new(),
             });
-        m_entry.total_cents += row.spend_cents;
-        match row.kind {
-            CategoryKind::Essential => m_entry.essential_cents += row.spend_cents,
-            _ => m_entry.discretionary_cents += row.spend_cents,
+        if is_purchase {
+            m_entry.txn_ids.insert(row.txn_id);
         }
-        m_entry.txn_ids.insert(row.txn_id);
         *m_entry.cat_spend.entry(row.cat_id).or_insert(0) += row.spend_cents;
 
         // Account aggregate
@@ -350,7 +366,9 @@ pub fn compute_detailed_spending_analysis(
                 txn_ids: HashSet::new(),
             });
         a_entry.spend_cents += row.spend_cents;
-        a_entry.txn_ids.insert(row.txn_id);
+        if is_purchase {
+            a_entry.txn_ids.insert(row.txn_id);
+        }
 
         // Daily current cumulative bucket
         let offset = (row.txn_date - filter.start_date).num_days();
@@ -358,6 +376,19 @@ pub fn compute_detailed_spending_analysis(
             daily_curr[offset as usize] += row.spend_cents;
         }
     }
+
+    for agg in monthly_aggs.values_mut() {
+        agg.cat_spend.retain(|_, v| *v > 0);
+        for (cat_id, &amt) in &agg.cat_spend {
+            agg.total_cents += amt;
+            match cat_kinds.get(cat_id) {
+                Some(CategoryKind::Essential) => agg.essential_cents += amt,
+                _ => agg.discretionary_cents += amt,
+            }
+        }
+    }
+    monthly_aggs.retain(|_, agg| agg.total_cents > 0);
+    curr_accounts.retain(|_, agg| agg.spend_cents > 0);
 
     // Previous window: account totals & daily cumulative series
     let mut prev_account_spend: HashMap<i64, i64> = HashMap::new();
@@ -384,11 +415,6 @@ pub fn compute_detailed_spending_analysis(
     // Transaction-level summary statistics & weekday aggregation
     let txn_count = curr_txns.len();
     let daily_avg_cents = (total_spend_cents as f64 / duration_days as f64).round() as i64;
-    let avg_txn_cents = if txn_count > 0 {
-        (total_spend_cents as f64 / txn_count as f64).round() as i64
-    } else {
-        0
-    };
 
     let mut txn_amounts: Vec<i64> = Vec::with_capacity(txn_count);
     let mut largest_txn_agg: Option<&TxnAgg> = None;
@@ -417,6 +443,11 @@ pub fn compute_detailed_spending_analysis(
     }
 
     txn_amounts.sort_unstable();
+    let avg_txn_cents = if txn_count > 0 {
+        (txn_amounts.iter().sum::<i64>() as f64 / txn_count as f64).round() as i64
+    } else {
+        0
+    };
     let median_txn_cents = if txn_amounts.is_empty() {
         0
     } else {
@@ -515,7 +546,7 @@ pub fn compute_detailed_spending_analysis(
     let mut account_breakdown: Vec<AccountSpend> = curr_accounts
         .into_iter()
         .map(|(account_id, agg)| {
-            let prev_spend_cents = prev_account_spend.get(&account_id).copied().unwrap_or(0);
+            let prev_spend_cents = prev_account_spend.get(&account_id).copied().unwrap_or(0).max(0);
             let share_pct = if total_spend_cents > 0 {
                 (agg.spend_cents as f64 / total_spend_cents as f64) * 100.0
             } else {
@@ -562,7 +593,7 @@ pub fn compute_detailed_spending_analysis(
     })
 }
 
-fn aggregate_cats_and_merchants(
+pub(crate) fn aggregate_cats_and_merchants(
     rows: &[EffectiveSpendRow],
 ) -> (
     HashMap<Option<i64>, CategoryAgg>,
@@ -571,18 +602,17 @@ fn aggregate_cats_and_merchants(
 ) {
     let mut cats: HashMap<Option<i64>, CategoryAgg> = HashMap::new();
     let mut merchants: HashMap<MerchantKey, MerchantAgg> = HashMap::new();
-    let mut total_spend = 0i64;
 
     for row in rows {
-        total_spend += row.spend_cents;
-
         let c_entry = cats.entry(row.cat_id).or_insert_with(|| CategoryAgg {
             kind: row.kind,
             spend_cents: 0,
             txn_ids: HashSet::new(),
         });
         c_entry.spend_cents += row.spend_cents;
-        c_entry.txn_ids.insert(row.txn_id);
+        if row.spend_cents > 0 {
+            c_entry.txn_ids.insert(row.txn_id);
+        }
 
         let m_key = match row.merchant_id {
             Some(mid) => MerchantKey::Id(mid),
@@ -595,8 +625,15 @@ fn aggregate_cats_and_merchants(
             txn_ids: HashSet::new(),
         });
         m_entry.spend_cents += row.spend_cents;
-        m_entry.txn_ids.insert(row.txn_id);
+        if row.spend_cents > 0 {
+            m_entry.txn_ids.insert(row.txn_id);
+        }
     }
+
+    // Refunds offset spend; a category or merchant refunded down to zero has no spending left.
+    cats.retain(|_, c| c.spend_cents > 0);
+    merchants.retain(|_, m| m.spend_cents > 0);
+    let total_spend = cats.values().map(|c| c.spend_cents).sum();
 
     (cats, merchants, total_spend)
 }
@@ -731,7 +768,7 @@ fn build_cumulative_series(daily_spend: &[i64]) -> Vec<CumulativeSpendPoint> {
     out
 }
 
-fn query_filtered_window_rows(
+pub(crate) fn query_filtered_window_rows(
     db: &Database,
     start_date: NaiveDate,
     end_date: NaiveDate,
@@ -763,7 +800,7 @@ fn query_filtered_window_rows(
            AND (?3 IS NULL OR COALESCE(c.kind, 'discretionary') = ?3)
            AND (?4 IS NULL OR e.account_id = ?4)
            AND (?5 = 0 OR e.is_one_off = 0)
-           AND e.amount_cents < 0
+           AND (e.amount_cents < 0 OR c.id IS NOT NULL)
            AND e.txn_date >= ?1
            AND e.txn_date <= ?2",
     )?;
@@ -822,13 +859,13 @@ pub fn compute_month_bridge_filtered(
 
     let mut stmt = db.conn().prepare(
         "SELECT e.category_id,
-                SUM(CASE WHEN e.month = ?1 THEN -e.amount_cents ELSE 0 END) AS prev_cents,
-                SUM(CASE WHEN e.month = ?2 THEN -e.amount_cents ELSE 0 END) AS curr_cents
+                MAX(SUM(CASE WHEN e.month = ?1 THEN -e.amount_cents ELSE 0 END), 0) AS prev_cents,
+                MAX(SUM(CASE WHEN e.month = ?2 THEN -e.amount_cents ELSE 0 END), 0) AS curr_cents
          FROM v_effective_transactions e
          LEFT JOIN categories c ON c.id = e.category_id
          WHERE e.transfer_group_id IS NULL
            AND COALESCE(c.kind, 'discretionary') IN ('essential', 'discretionary')
-           AND e.amount_cents < 0
+           AND (e.amount_cents < 0 OR c.id IS NOT NULL)
            AND e.month IN (?1, ?2)
            AND (?3 IS NULL OR e.account_id = ?3)
            AND (?4 = 0 OR e.is_one_off = 0)
@@ -1370,5 +1407,57 @@ mod tests {
         // Invalid range (end < start) returns validation error
         let err = compute_detailed_spending_analysis(&db, &SpendingFilter::new(end, start));
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn refunds_offset_category_spend_without_going_negative() {
+        let db = Database::open_in_memory().unwrap();
+        let acc = db
+            .upsert_account("Amex", AccountType::ChargeCard, "1007", None, "CAD")
+            .unwrap();
+        let m_store = db.upsert_merchant("Gadget Store", None).unwrap();
+        let shopping = db
+            .find_category_by_path("Shopping > General Shopping")
+            .unwrap()
+            .unwrap();
+        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+
+        insert_test_txn(&db, acc.id, "2025-02-03", -40_000, Some(m_store.id), Some(shopping.id), "rf1");
+        insert_test_txn(&db, acc.id, "2025-02-10", 10_000, Some(m_store.id), Some(shopping.id), "rf2");
+        insert_test_txn(&db, acc.id, "2025-02-11", -6_000, None, Some(groceries.id), "rf3");
+        // A March refund of February shopping leaves March shopping at zero rather than negative.
+        insert_test_txn(&db, acc.id, "2025-03-02", 5_000, Some(m_store.id), Some(shopping.id), "rf4");
+        insert_test_txn(&db, acc.id, "2025-03-05", -2_000, None, Some(groceries.id), "rf5");
+        // Uncategorized card credit is not treated as a refund.
+        insert_test_txn(&db, acc.id, "2025-02-20", 50_000, None, None, "rf6");
+
+        let feb = SpendingFilter::new(
+            NaiveDate::from_ymd_opt(2025, 2, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2025, 2, 28).unwrap(),
+        );
+        let a = compute_detailed_spending_analysis(&db, &feb).unwrap();
+        assert_eq!(a.breakdown.total_spend_cents, 36_000);
+        assert_eq!(a.breakdown.categories[0].spend_cents, 30_000);
+        assert_eq!(a.breakdown.categories[0].txn_count, 1);
+        assert_eq!(a.breakdown.merchants[0].spend_cents, 30_000);
+        assert_eq!(a.essential_cents + a.discretionary_cents, 36_000);
+        assert_eq!(a.txn_count, 2);
+        assert_eq!(a.avg_txn_cents, 23_000);
+        assert_eq!(a.largest_txn.as_ref().unwrap().amount_cents, 40_000);
+        assert_eq!(a.monthly_trend[0].total_cents, 36_000);
+        assert_eq!(a.account_breakdown[0].spend_cents, 36_000);
+
+        let mar = SpendingFilter::new(
+            NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2025, 3, 31).unwrap(),
+        );
+        let b = compute_detailed_spending_analysis(&db, &mar).unwrap();
+        assert_eq!(b.breakdown.total_spend_cents, 2_000);
+        assert_eq!(b.breakdown.categories.len(), 1);
+        assert!(b.breakdown.merchants.iter().all(|m| m.spend_cents > 0));
+
+        let bridge = compute_month_bridge(&db, "2025-02", "2025-03").unwrap();
+        assert_eq!(bridge.prev_total_cents, 36_000);
+        assert_eq!(bridge.curr_total_cents, 2_000);
     }
 }
