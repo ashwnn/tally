@@ -302,7 +302,8 @@ where
             // Step 2a: User rules (pre-compiled, non-builtin / priority >= 100)
             if let Some(rule) = compiled_rules.match_user(&txn, merchant_name) {
                 if valid_cat_ids.contains(&rule.category_id) {
-                    db.update_transaction_category(
+                    write_auto_category(
+                        db,
                         txn.id,
                         Some(rule.category_id),
                         CategorySource::Rule,
@@ -326,7 +327,8 @@ where
             if let Some(ref merch) = resolved_merchant {
                 if let Some(def_cat_id) = merch.default_category_id {
                     if valid_cat_ids.contains(&def_cat_id) {
-                        db.update_transaction_category(
+                        write_auto_category(
+                            db,
                             txn.id,
                             Some(def_cat_id),
                             CategorySource::MerchantMemory,
@@ -352,7 +354,8 @@ where
                 if valid_cat_ids.contains(&rule.category_id) {
                     let conf = 0.90_f32;
                     let needs_review = conf < config.review_confidence_threshold;
-                    db.update_transaction_category(
+                    write_auto_category(
+                        db,
                         txn.id,
                         Some(rule.category_id),
                         CategorySource::Rule,
@@ -389,7 +392,8 @@ where
                     } else {
                         None
                     };
-                    db.update_transaction_category(
+                    write_auto_category(
+                        db,
                         txn.id,
                         Some(cat_id),
                         CategorySource::Rule,
@@ -465,8 +469,8 @@ where
             .iter()
             .any(|m| m.default_category_id.is_some() && m.embedding.is_some());
         let merch_by_id: HashMap<i64, &Merchant> = merchants.iter().map(|m| (m.id, m)).collect();
-        let disagreement_hint_threshold = (config.embedding_similarity_threshold - 0.20)
-            .clamp(0.55, config.embedding_similarity_threshold);
+        let disagreement_hint_threshold =
+            embedding_hint_threshold(config.embedding_similarity_threshold);
 
         for (idx, txn) in remaining.into_iter().enumerate() {
             if has_categorized_embeddings {
@@ -496,7 +500,8 @@ where
                             } else {
                                 None
                             };
-                            db.update_transaction_category(
+                            write_auto_category(
+                                db,
                                 txn.id,
                                 Some(cat_id),
                                 CategorySource::Embedding,
@@ -762,7 +767,8 @@ where
                     (false, None)
                 };
 
-                db.update_transaction_category(
+                write_auto_category(
+                    db,
                     txn.id,
                     Some(out.category_id),
                     CategorySource::Llm,
@@ -788,7 +794,8 @@ where
                         )),
                     )
                 };
-                db.update_transaction_category(
+                write_auto_category(
+                    db,
                     txn.id,
                     Some(pred.category_id),
                     CategorySource::Llm,
@@ -801,7 +808,8 @@ where
                     stats.needs_review += 1;
                 }
             } else {
-                db.update_transaction_category(
+                write_auto_category(
+                    db,
                     txn.id,
                     None,
                     CategorySource::Uncategorized,
@@ -817,6 +825,33 @@ where
     }
 
     Ok(stats)
+}
+
+/// Persist an automatic categorization unless the user categorized the transaction meanwhile.
+fn write_auto_category(
+    db: &Database,
+    txn_id: i64,
+    category_id: Option<i64>,
+    source: CategorySource,
+    confidence: f32,
+    needs_review: bool,
+    review_reason: Option<&str>,
+) -> Result<()> {
+    db.conn().execute(
+        "UPDATE transactions
+         SET category_id = ?1, category_source = ?2, confidence = ?3,
+             needs_review = ?4, review_reason = ?5
+         WHERE id = ?6 AND category_source != 'user'",
+        rusqlite::params![
+            category_id,
+            source.as_str(),
+            confidence,
+            needs_review as i64,
+            review_reason,
+            txn_id
+        ],
+    )?;
+    Ok(())
 }
 
 fn collect_target_transactions(
@@ -949,16 +984,40 @@ fn replace_or_push_merchant(
     index_merchant_names(exact_merchants, index, merchant);
 }
 
+fn embedding_hint_threshold(match_threshold: f32) -> f32 {
+    (match_threshold - 0.20).max(0.55).min(match_threshold)
+}
+
+fn merchant_needs_embedding(
+    m: &Merchant,
+    involved_merchant_ids: &HashSet<i64>,
+    backend_dim: Option<usize>,
+) -> bool {
+    let missing_or_stale = match &m.embedding {
+        None => true,
+        Some(emb) => emb.is_empty() || backend_dim.is_some_and(|dim| emb.len() != dim),
+    };
+    missing_or_stale && (m.default_category_id.is_some() || involved_merchant_ids.contains(&m.id))
+}
+
 fn compute_missing_merchant_embeddings(
     db: &Database,
     backend: &ActiveLlmBackend,
     merchants: &mut [Merchant],
     involved_merchant_ids: &HashSet<i64>,
 ) -> Result<()> {
+    // Stored vectors from a different embedding model (e.g. Auto switching backends) have a
+    // different dimension and would never match, so probe the active model once.
+    let has_stored = merchants
+        .iter()
+        .any(|m| m.embedding.as_ref().is_some_and(|e| !e.is_empty()));
+    let backend_dim = if has_stored {
+        backend.embed("merchant").ok().map(|v| v.len()).filter(|&n| n > 0)
+    } else {
+        None
+    };
     for m in merchants.iter_mut() {
-        let needs_embedding = m.embedding.is_none()
-            && (m.default_category_id.is_some() || involved_merchant_ids.contains(&m.id));
-        if !needs_embedding {
+        if !merchant_needs_embedding(m, involved_merchant_ids, backend_dim) {
             continue;
         }
         match backend.embed(&m.canonical_name) {
@@ -1263,14 +1322,13 @@ fn pick_few_shot_examples(
     let mut examples = Vec::with_capacity(16);
 
     for (_, _, merch_name, amount_cents, cat_id) in scored {
+        let Some(cat_name) = cat_display.get(&cat_id).cloned() else {
+            continue;
+        };
         let dedup_key = (merch_name.to_ascii_lowercase(), cat_id);
         if !seen_pairs.insert(dedup_key) {
             continue;
         }
-        let cat_name = cat_display
-            .get(&cat_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Category {}", cat_id));
         let amount_cad = if amount_cents != 0 {
             format_cents(amount_cents)
         } else {
@@ -1360,6 +1418,10 @@ fn pick_learned_corrections(
     let mut out = Vec::with_capacity(12);
 
     for (_, _, ex) in scored {
+        let Some(correct_category_name) = cat_display.get(&ex.corrected_category_id).cloned()
+        else {
+            continue;
+        };
         if !seen_merchants.insert(ex.merchant_name.to_ascii_lowercase()) {
             continue;
         }
@@ -1367,10 +1429,6 @@ fn pick_learned_corrections(
             .predicted_category_id
             .filter(|&pid| pid != ex.corrected_category_id)
             .and_then(|pid| cat_display.get(&pid).cloned());
-        let correct_category_name = cat_display
-            .get(&ex.corrected_category_id)
-            .cloned()
-            .unwrap_or_else(|| format!("Category {}", ex.corrected_category_id));
         out.push(LearnedCorrection {
             merchant: ex.merchant_name.clone(),
             wrong_category,
@@ -1403,6 +1461,8 @@ pub fn evaluate_labelled_set(
         });
     }
 
+    // Benchmark runs never persist: the savepoint is rolled back when this guard drops.
+    let _eval_sandbox = SavepointGuard::begin(db, "lfm_eval")?;
     let eval_acc = db.upsert_account(
         "Evaluation",
         AccountType::CreditCard,
@@ -2121,5 +2181,125 @@ mod tests {
         );
         let t_same = db.get_transaction(t_same_id).unwrap().unwrap();
         assert_eq!(build_raw_hint(&t_same), None);
+    }
+
+    #[test]
+    fn cascade_never_overwrites_user_category_set_while_running() {
+        let db = Database::open_in_memory().unwrap();
+        let cfg = AppConfig::default();
+        let acc = db
+            .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
+            .unwrap();
+        let user_cat = db.find_category_by_path("Housing > Utilities").unwrap().unwrap();
+        let d = NaiveDate::from_ymd_opt(2025, 6, 10).unwrap();
+        let t_rule = insert_test_txn(
+            &db, acc.id, d, -575, "STARBUCKS #1234 VANCOUVER BC", "STARBUCKS #1234 VANCOUVER BC",
+            CategorySource::Uncategorized, None, "fp-race-1",
+        );
+        let t_unknown = insert_test_txn(
+            &db, acc.id, d, -1234, "ZXQV PLORT 77", "ZXQV PLORT 77",
+            CategorySource::Uncategorized, None, "fp-race-2",
+        );
+
+        run_categorization_cascade_with_progress(&db, &cfg, None, false, |p| {
+            if p.phase == "deterministic" && p.current == 0 {
+                for id in [t_rule, t_unknown] {
+                    db.update_transaction_category(
+                        id, Some(user_cat.id), CategorySource::User, 1.0, false, None,
+                    )
+                    .unwrap();
+                }
+            }
+        })
+        .unwrap();
+
+        for id in [t_rule, t_unknown] {
+            let t = db.get_transaction(id).unwrap().unwrap();
+            assert_eq!(t.category_source, CategorySource::User);
+            assert_eq!(t.category_id, Some(user_cat.id));
+            assert!(!t.needs_review);
+        }
+    }
+
+    #[test]
+    fn evaluate_labelled_set_leaves_ledger_untouched() {
+        let db = Database::open_in_memory().unwrap();
+        let cfg = AppConfig::default();
+        let accounts_before = db.list_accounts().unwrap().len();
+        let merchants_before = db.list_merchants().unwrap().len();
+        let samples = vec![LabelledSample {
+            raw_description: "STARBUCKS #1234 VANCOUVER BC".into(),
+            amount_cents: -575,
+            merchant_city: None,
+            expected_category: "Food > Coffee & Cafes".into(),
+        }];
+        let report = evaluate_labelled_set(&db, &cfg, &samples, false).unwrap();
+        assert_eq!(report.total, 1);
+        assert_eq!(report.correct, 1);
+        assert_eq!(db.list_accounts().unwrap().len(), accounts_before);
+        assert_eq!(db.list_merchants().unwrap().len(), merchants_before);
+        assert!(db.query_transactions(&TransactionFilter::default()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn disagreement_threshold_never_panics_on_low_or_invalid_config() {
+        assert!((embedding_hint_threshold(0.85) - 0.65).abs() < 1e-6);
+        assert!((embedding_hint_threshold(0.70) - 0.55).abs() < 1e-6);
+        assert_eq!(embedding_hint_threshold(0.40), 0.40);
+        assert!(embedding_hint_threshold(f32::NAN).is_finite());
+    }
+
+    #[test]
+    fn stale_embeddings_from_other_models_are_recomputed() {
+        let m = |emb: Option<Vec<f32>>| Merchant {
+            id: 1,
+            canonical_name: "Sushi Place".into(),
+            aliases: vec![],
+            default_category_id: Some(1),
+            embedding: emb,
+        };
+        let involved = HashSet::new();
+        assert!(merchant_needs_embedding(&m(None), &involved, Some(3)));
+        assert!(!merchant_needs_embedding(&m(Some(vec![1.0, 0.0, 0.0])), &involved, Some(3)));
+        assert!(merchant_needs_embedding(&m(Some(vec![1.0, 0.0])), &involved, Some(3)));
+        assert!(merchant_needs_embedding(&m(Some(vec![])), &involved, None));
+        assert!(!merchant_needs_embedding(&m(Some(vec![1.0, 0.0])), &involved, None));
+    }
+
+    #[test]
+    fn few_shot_and_corrections_skip_unknown_categories() {
+        let db = Database::open_in_memory().unwrap();
+        let cat_display = db.category_display_map().unwrap();
+        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap().id;
+        let missing = cat_display.keys().max().unwrap() + 1000;
+        let now = chrono::Utc::now();
+        let ex = |id: i64, cat: i64| LlmLearningExample {
+            id,
+            merchant_name: format!("Corner Store {}", id),
+            raw_description: "CORNER STORE".into(),
+            clean_description: "Corner Store".into(),
+            amount_cents: -1200,
+            predicted_category_id: None,
+            corrected_category_id: cat,
+            source: "test".into(),
+            created_at: now,
+            updated_at: now,
+        };
+        let learning = vec![ex(1, missing), ex(2, groceries)];
+        let inputs = vec![LlmClassifyInput {
+            txn_id: 9,
+            merchant: "Corner Store".into(),
+            raw_hint: None,
+            amount_cad: "-$12.00".into(),
+            date: "2025-06-15".into(),
+            location: None,
+            recurring_hint: None,
+        }];
+        let shots = pick_few_shot_examples(&inputs, &[], &learning, &[], &[], &cat_display);
+        assert!(shots.iter().all(|e| cat_display.contains_key(&e.category_id)));
+        assert!(shots.iter().any(|e| e.category_id == groceries));
+        let corrections = pick_learned_corrections(&inputs, &learning, &cat_display);
+        assert_eq!(corrections.len(), 1);
+        assert_eq!(corrections[0].correct_category_id, groceries);
     }
 }

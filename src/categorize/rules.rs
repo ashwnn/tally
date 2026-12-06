@@ -309,6 +309,12 @@ const FUZZY_LEXICON: &[(&str, &[&str])] = &[
 /// Safe 5-letter domain keywords that have no common unrelated English words at OSA distance 1.
 const SAFE_FIVE_CHAR_FUZZY: &[&str] = &["pizza", "sushi", "ramen", "kebab", "petro"];
 
+/// Real words one edit away from a lexicon keyword ("rental" vs "dental"); never treated as typos.
+const FUZZY_REAL_WORDS: &[&str] = &[
+    "rental", "rentals", "spirit", "poodle", "poodles", "packing", "parting", "barking", "marking",
+    "product", "products", "witness",
+];
+
 /// Typo-tolerant lexical heuristic matcher.
 ///
 /// Tokenizes normalized merchant/clean/raw text into alphabetic words and matches against curated
@@ -375,6 +381,7 @@ pub fn match_fuzzy_keyword_category(
                 // Require token length >= 5 and either keyword length >= 6 or a safe 5-char domain word
                 // so short common words ("goods" vs "foods", "kings" vs "wings") never false-positive.
                 let eligible_for_fuzzy = tok.len() >= 5
+                    && !FUZZY_REAL_WORDS.contains(&tok.as_str())
                     && (kw.len() >= 6 || SAFE_FIVE_CHAR_FUZZY.contains(&kw))
                     && (tok.len() as isize - kw.len() as isize).abs() <= 1;
 
@@ -844,5 +851,40 @@ mod tests {
             compiled.match_builtin(&amzn_prime, Some("Amazon Prime")).map(|r| r.category_id),
             Some(sub_cat)
         );
+    }
+
+    #[test]
+    fn fuzzy_keyword_ignores_real_words_one_edit_from_keywords() {
+        let mut cats = HashMap::new();
+        cats.insert("Food > Restaurants".to_string(), 101);
+        cats.insert("Food > Groceries".to_string(), 102);
+        cats.insert("Entertainment > Alcohol & Cannabis".to_string(), 103);
+        cats.insert("Health > Pharmacy & Medical".to_string(), 105);
+        cats.insert("Transportation > Gas & Parking".to_string(), 106);
+        cats.insert("Health > Fitness & Wellness".to_string(), 107);
+
+        for (raw, clean) in [
+            ("BUDGET CAR RENTAL VANCOUVER BC", "Budget Car Rental"),
+            ("SPIRIT HALLOWEEN #602", "Spirit Halloween"),
+            ("POODLE PARLOUR", "Poodle Parlour"),
+            ("UPS PACKING SUPPLIES", "UPS Packing Supplies"),
+            ("APPLE PRODUCT SUPPORT", "Apple Product Support"),
+            ("WITNESS FEE", "Witness Fee"),
+        ] {
+            assert!(
+                match_fuzzy_keyword_category(raw, clean, Some(clean), &cats).is_none(),
+                "'{}' must not fuzzy-match a category keyword",
+                raw
+            );
+        }
+
+        let typo = match_fuzzy_keyword_category(
+            "DOWNTOWN DENTL CENTRE",
+            "Downtown Dentl Centre",
+            None,
+            &cats,
+        )
+        .unwrap();
+        assert_eq!(typo.0, 105);
     }
 }

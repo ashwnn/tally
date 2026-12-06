@@ -254,7 +254,7 @@ static UNSPLIT_WHOLE_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
         "SKIPTHEDISHES", "INSTACART", "RESTAURANT", "RESTAURANTS", "SUPERMARKET",
         "WHOLESALE", "PHARMACY", "LIQUOR", "CHICKEN", "STEAKHOUSE", "CREAMERY",
         "PHOENIX", "BOWLING", "DELICIOUS", "THAILAND", "PANCAKE", "CUPCAKE",
-        "CHEESECAKE", "HOTDOG", "POPCORN",
+        "CHEESECAKE", "HOTDOG", "POPCORN", "PETSMART", "KMART",
         "CANNABIS", "DISPENSARY", "WINERY", "DISTILLERY", "EATERY",
     ]
     .into_iter()
@@ -509,6 +509,10 @@ fn strip_trailing_locations(s: &str) -> String {
         let upper = cur.to_ascii_uppercase();
         if !PROTECTED_CANADA_BRANDS.iter().any(|b| upper.ends_with(b)) {
             for ctry in ["UNITED STATES", "CANADA", "CAN", "USA", "US", "CA"] {
+                // "Toys R Us" style brands end in "R US", which is not a country suffix.
+                if ctry == "US" && (upper == "R US" || upper.ends_with(" R US")) {
+                    continue;
+                }
                 if let Some(prefix) = strip_trailing_word(&cur, ctry) {
                     if !prefix.is_empty() {
                         cur = prefix;
@@ -877,6 +881,16 @@ pub fn find_fuzzy_merchant_match<'a>(
     }
 
     let mut best: Option<(&'a Merchant, f64)> = None;
+    let word_count = |s: &str| s.split_whitespace().count();
+    let target_words = word_count(&target);
+    // Typo tolerance only: names with an extra word ("Costco" vs "Costco Gas") are distinct merchants.
+    let typo_sim = |other: &str| {
+        if other.is_empty() || word_count(other) != target_words {
+            0.0
+        } else {
+            strsim::jaro_winkler(&target, other)
+        }
+    };
 
     for merchant in existing {
         let m_norm = normalize_for_fuzzy(&merchant.canonical_name);
@@ -884,23 +898,14 @@ pub fn find_fuzzy_merchant_match<'a>(
             return Some(merchant);
         }
 
-        let mut max_sim = if m_norm.is_empty() {
-            0.0
-        } else {
-            strsim::jaro_winkler(&target, &m_norm)
-        };
+        let mut max_sim = typo_sim(&m_norm);
 
         for alias in &merchant.aliases {
             let a_norm = normalize_for_fuzzy(alias);
             if a_norm == target {
                 return Some(merchant);
             }
-            if !a_norm.is_empty() {
-                let sim = strsim::jaro_winkler(&target, &a_norm);
-                if sim > max_sim {
-                    max_sim = sim;
-                }
-            }
+            max_sim = max_sim.max(typo_sim(&a_norm));
         }
 
         if max_sim >= 0.92 {
@@ -1098,5 +1103,57 @@ mod tests {
             clean_description("ACME COFFEE 8005551234", None).clean_description,
             "Acme Coffee"
         );
+    }
+
+    #[test]
+    fn trailing_us_and_embedded_lexicon_words_do_not_mangle_known_brands() {
+        assert_eq!(
+            clean_description("TOYS R US #3541 BURNABY BC", None).clean_description,
+            "Toys R Us"
+        );
+        assert_eq!(
+            clean_description("BABIES R US", None).clean_description,
+            "Babies R Us"
+        );
+        assert_eq!(
+            clean_description("PETSMART #1234 VANCOUVER BC", None).clean_description,
+            "Petsmart"
+        );
+    }
+
+    #[test]
+    fn fuzzy_merchant_matching_keeps_word_extended_names_distinct() {
+        let existing = vec![
+            Merchant {
+                id: 1,
+                canonical_name: "Costco".into(),
+                aliases: vec![],
+                default_category_id: Some(10),
+                embedding: None,
+            },
+            Merchant {
+                id: 2,
+                canonical_name: "Canadian Tire".into(),
+                aliases: vec![],
+                default_category_id: Some(11),
+                embedding: None,
+            },
+        ];
+
+        assert!(find_fuzzy_merchant_match("Costco Gas", &existing).is_none());
+        assert!(find_fuzzy_merchant_match("Canadian Tire Gas", &existing).is_none());
+        assert_eq!(
+            find_fuzzy_merchant_match("Canadian Tyre", &existing).map(|m| m.id),
+            Some(2)
+        );
+
+        let extended = vec![Merchant {
+            id: 3,
+            canonical_name: "Costco Gas".into(),
+            aliases: vec![],
+            default_category_id: Some(12),
+            embedding: None,
+        }];
+        assert!(find_fuzzy_merchant_match("Costco", &extended).is_none());
     }
 }

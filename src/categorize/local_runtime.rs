@@ -1,7 +1,7 @@
 use crate::categorize::ollama::{
     build_classify_json_schema, build_classify_system_prompt, build_classify_user_payload,
-    parse_and_validate_classify_response, FewShotExample, LearnedCorrection, LlmClassifyInput,
-    LlmClassifyOutput,
+    error_body_snippet, parse_and_validate_classify_response, read_json, FewShotExample,
+    LearnedCorrection, LlmClassifyInput, LlmClassifyOutput,
 };
 use crate::config::{AiBackendMode, AppConfig};
 use crate::error::{FinanceError, Result};
@@ -420,6 +420,16 @@ impl LlamaServerManager {
         let endpoint = format!("http://127.0.0.1:{}", config.llama_port);
         validate_loopback_only_url(&endpoint)?;
 
+        // A foreign process on the port would answer /health while our child fails to bind.
+        if let Err(e) = std::net::TcpListener::bind(("127.0.0.1", config.llama_port)) {
+            let msg = format!(
+                "llama_port {} on 127.0.0.1 is already in use ({}); stop that process or choose another port",
+                config.llama_port, e
+            );
+            self.last_error = Some(msg.clone());
+            return Err(FinanceError::Ollama(msg));
+        }
+
         let mut cmd = Command::new(&binary);
         cmd.arg("-m")
             .arg(&model)
@@ -462,6 +472,7 @@ impl LlamaServerManager {
         let health_url = format!("{}/health", endpoint);
         let agent = ureq::AgentBuilder::new()
             .timeout(Duration::from_millis(600))
+            .redirects(0)
             .build();
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut ready = false;
@@ -572,6 +583,15 @@ impl Drop for LlamaServerManager {
 static GLOBAL_LLAMA_MANAGER: Lazy<Arc<Mutex<LlamaServerManager>>> =
     Lazy::new(|| Arc::new(Mutex::new(LlamaServerManager::new())));
 
+/// Stop the managed `llama-server`. Call on app exit: the global manager is never dropped, so
+/// without this the child process outlives the app.
+pub fn shutdown_global_llama_manager() {
+    match GLOBAL_LLAMA_MANAGER.lock() {
+        Ok(mut mgr) => mgr.stop(),
+        Err(poisoned) => poisoned.into_inner().stop(),
+    }
+}
+
 /// Shared process-wide handle to the managed `llama-server` instance so GUI and background
 /// worker threads never double-spawn.
 pub fn global_llama_manager() -> Arc<Mutex<LlamaServerManager>> {
@@ -627,7 +647,7 @@ impl LlamaOpenAiClient {
         let validated = validate_loopback_only_url(base_url)?;
         let normalized = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let agent = ureq::AgentBuilder::new().timeout(timeout).redirects(0).build();
         Ok(Self {
             base_url: normalized,
             model_name: model_name.unwrap_or_else(|| "local-gguf".to_string()),
@@ -686,7 +706,7 @@ impl LlamaOpenAiClient {
             .post(&url)
             .send_json(payload)
             .map_err(|e| map_llama_err("llama-server /v1/embeddings", e))?;
-        let parsed: OpenAiEmbedResponse = resp.into_json().map_err(|e| {
+        let parsed: OpenAiEmbedResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /v1/embeddings JSON: {}", e))
         })?;
         if let Some(first) = parsed.data.into_iter().next() {
@@ -769,7 +789,7 @@ impl LlamaOpenAiClient {
             Err(e) => return Err(map_llama_err("llama-server /v1/chat/completions", e)),
         };
 
-        let chat: OpenAiChatResponse = resp.into_json().map_err(|e| {
+        let chat: OpenAiChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!(
                 "Failed to parse /v1/chat/completions response JSON: {}",
                 e
@@ -805,7 +825,7 @@ impl LlamaOpenAiClient {
             .post(&chat_url)
             .send_json(body)
             .map_err(|e| map_llama_err("llama-server /v1/chat/completions", e))?;
-        let chat: OpenAiChatResponse = resp.into_json().map_err(|e| {
+        let chat: OpenAiChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!(
                 "Failed to parse /v1/chat/completions response JSON: {}",
                 e
@@ -824,7 +844,7 @@ impl LlamaOpenAiClient {
 fn map_llama_err(context: &str, err: ureq::Error) -> FinanceError {
     match err {
         ureq::Error::Status(code, resp) => {
-            let body = resp.into_string().unwrap_or_default();
+            let body = error_body_snippet(resp);
             FinanceError::Ollama(format!("{} failed (HTTP {}): {}", context, code, body))
         }
         ureq::Error::Transport(t) => {
@@ -931,5 +951,79 @@ mod tests {
         assert_eq!(catalog.len(), 5);
         assert_eq!(catalog[0].ollama_tag, "qwen2.5:1.5b");
         assert_eq!(catalog[1].ollama_tag, "qwen3:1.7b");
+    }
+
+    fn serve_once(body: String) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = stream.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                if let Some(end) = text.find("\r\n\r\n") {
+                    let len = text
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if req.len() >= end + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body.as_bytes());
+        });
+        format!("http://{}", addr)
+    }
+
+    #[test]
+    fn llama_client_rejects_oversized_response_bodies() {
+        let ok_url = serve_once(r#"{"choices":[{"message":{"content":"hi"}}]}"#.to_string());
+        let client = LlamaOpenAiClient::new(&ok_url, None, 30).unwrap();
+        assert_eq!(client.chat_plain("sys", "user").unwrap(), "hi");
+
+        let huge = format!(
+            r#"{{"choices":[{{"message":{{"content":"{}"}}}}]}}"#,
+            "a".repeat(11 * 1024 * 1024)
+        );
+        let big_url = serve_once(huge);
+        let client = LlamaOpenAiClient::new(&big_url, None, 30).unwrap();
+        assert!(client.chat_plain("sys", "user").is_err());
+    }
+
+    #[test]
+    fn start_refuses_port_already_in_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        std::fs::create_dir_all(data_dir.join("models")).unwrap();
+        std::fs::create_dir_all(data_dir.join("bin")).unwrap();
+        std::fs::write(data_dir.join("models").join("tiny.gguf"), b"gguf").unwrap();
+        let bin = data_dir.join("bin").join("llama-server-fake");
+        std::fs::write(&bin, b"fake").unwrap();
+
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut cfg = AppConfig::from_data_dir(data_dir);
+        cfg.llama_server_path = Some(bin);
+        cfg.llama_port = occupied.local_addr().unwrap().port();
+
+        let mut mgr = LlamaServerManager::new();
+        let err = mgr.start(&cfg).unwrap_err().to_string();
+        assert!(err.contains("already in use"), "{}", err);
+        assert!(!mgr.is_running());
+        assert!(mgr.status(&cfg).last_error.unwrap().contains("already in use"));
     }
 }

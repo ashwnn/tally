@@ -103,7 +103,7 @@ impl OllamaClient {
         let validated = config.validate_ollama_url()?;
         let base_url = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(config.ollama_timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let agent = ureq::AgentBuilder::new().timeout(timeout).redirects(0).build();
 
         Ok(Self {
             base_url,
@@ -133,8 +133,7 @@ impl OllamaClient {
             .get(&url)
             .call()
             .map_err(|e| map_ureq_err("Ollama health check", e))?;
-        let tags: TagsResponse = resp
-            .into_json()
+        let tags: TagsResponse = read_json(resp)
             .map_err(|e| FinanceError::Ollama(format!("Failed to parse /api/tags JSON: {}", e)))?;
         Ok(tags.models.into_iter().map(|m| m.name).collect())
     }
@@ -150,7 +149,7 @@ impl OllamaClient {
 
         match self.agent.post(&embed_url).send_json(payload) {
             Ok(resp) => {
-                let parsed: EmbedResponse = resp.into_json().map_err(|e| {
+                let parsed: EmbedResponse = read_json(resp).map_err(|e| {
                     FinanceError::Ollama(format!("Failed to parse /api/embed JSON: {}", e))
                 })?;
                 if let Some(mut vecs) = parsed.embeddings {
@@ -184,7 +183,7 @@ impl OllamaClient {
             .post(&legacy_url)
             .send_json(payload)
             .map_err(|e| map_ureq_err("Ollama /api/embeddings", e))?;
-        let parsed: LegacyEmbedResponse = resp.into_json().map_err(|e| {
+        let parsed: LegacyEmbedResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/embeddings JSON: {}", e))
         })?;
         if parsed.embedding.is_empty() {
@@ -258,7 +257,7 @@ impl OllamaClient {
             .send_json(body)
             .map_err(|e| map_ureq_err("Ollama /api/chat classify_batch", e))?;
 
-        let chat: ChatResponse = resp.into_json().map_err(|e| {
+        let chat: ChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/chat response JSON: {}", e))
         })?;
 
@@ -294,7 +293,7 @@ impl OllamaClient {
             .send_json(body)
             .map_err(|e| map_ureq_err("Ollama /api/chat", e))?;
 
-        let chat: ChatResponse = resp.into_json().map_err(|e| {
+        let chat: ChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/chat response JSON: {}", e))
         })?;
         Ok(chat.message.content)
@@ -406,6 +405,8 @@ pub(crate) fn parse_and_validate_classify_response(
         if !seen_txns.insert(item.txn_id) {
             continue;
         }
+        item.reason = truncate_chars(&item.reason, MAX_LLM_TEXT_CHARS);
+        item.merchant = truncate_chars(&item.merchant, MAX_LLM_TEXT_CHARS);
         item.confidence = if item.confidence.is_finite() {
             item.confidence.clamp(0.0, 1.0)
         } else {
@@ -424,6 +425,25 @@ pub(crate) fn parse_and_validate_classify_response(
     }
 
     Ok(validated)
+}
+
+const MAX_LLM_TEXT_CHARS: usize = 240;
+
+/// Decode a JSON body through `into_string`, which caps responses at 10 MB (`into_json` is unbounded).
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(resp: ureq::Response) -> std::io::Result<T> {
+    let body = resp.into_string()?;
+    serde_json::from_str(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
+pub(crate) fn error_body_snippet(resp: ureq::Response) -> String {
+    truncate_chars(&resp.into_string().unwrap_or_default(), 500)
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => s[..idx].to_string(),
+        None => s.to_string(),
+    }
 }
 
 fn strip_json_fences(s: &str) -> &str {
@@ -453,7 +473,7 @@ fn strip_json_fences(s: &str) -> &str {
 fn map_ureq_err(context: &str, err: ureq::Error) -> FinanceError {
     match err {
         ureq::Error::Status(code, resp) => {
-            let body = resp.into_string().unwrap_or_default();
+            let body = error_body_snippet(resp);
             FinanceError::Ollama(format!("{} failed (HTTP {}): {}", context, code, body))
         }
         ureq::Error::Transport(t) => {
@@ -591,5 +611,20 @@ mod tests {
         };
         let s2 = serde_json::to_string(&item_with_hint).unwrap();
         assert!(s2.contains("\"raw_hint\":\"APPLE.COM/BILL ITUNES\""));
+    }
+
+    #[test]
+    fn llm_free_text_fields_are_bounded() {
+        let categories = vec![(11, "Food > Restaurants".to_string())];
+        let allowed_txns: HashSet<i64> = [7].into_iter().collect();
+        let long = "é".repeat(5000);
+        let raw = format!(
+            r#"{{"classifications":[{{"txn_id":7,"merchant":"{0}","category_id":11,"confidence":0.9,"reason":"{0}"}}]}}"#,
+            long
+        );
+        let out = parse_and_validate_classify_response(&raw, &categories, &allowed_txns).unwrap();
+        assert_eq!(out[0].reason.chars().count(), MAX_LLM_TEXT_CHARS);
+        assert_eq!(out[0].merchant.chars().count(), MAX_LLM_TEXT_CHARS);
+        assert_eq!(truncate_chars("abc", 5), "abc");
     }
 }
