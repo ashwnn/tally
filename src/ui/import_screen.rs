@@ -492,7 +492,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                             } else {
                                                 status_badge(ui, "CHECK", SPEND_RED);
                                             }
-                                            if ui.small_button("Delete").clicked() {
+                                            if ui
+                                                .add_enabled(
+                                                    !bg_busy,
+                                                    egui::Button::new("Delete").small(),
+                                                )
+                                                .clicked()
+                                            {
                                                 to_delete = Some(s.id);
                                             }
                                             ui.end_row();
@@ -504,14 +510,95 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
             );
 
             if let Some(sid) = to_delete {
-                if let Err(e) = app.db.delete_statement(sid) {
-                    app.set_toast(format!("Failed to delete statement: {}", e), true);
-                } else {
-                    app.set_toast(format!("Deleted statement #{}", sid), false);
-                    app.mark_dirty();
-                }
+                app.pending_statement_delete = Some(sid);
             }
         });
+
+    show_statement_delete_confirmation(app, ctx);
+}
+
+fn show_statement_delete_confirmation(app: &mut FinanceApp, ctx: &egui::Context) {
+    let Some(sid) = app.pending_statement_delete else {
+        return;
+    };
+    let statement = app
+        .db
+        .list_statements()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|s| s.id == sid);
+    let Some(statement) = statement else {
+        app.pending_statement_delete = None;
+        return;
+    };
+    let txn_count: i64 = app
+        .db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM transactions WHERE statement_id = ?1",
+            [sid],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let mut open = true;
+    let mut confirmed = false;
+    let mut cancelled = false;
+    let max_w = (ctx.screen_rect().width() - 48.0).clamp(300.0, 460.0);
+    egui::Window::new("Delete Statement?")
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .default_width(max_w)
+        .max_width(max_w)
+        .show(ctx, |ui| {
+            ui.add(
+                egui::Label::new(format!(
+                    "Delete {} ({} to {}) and its {} transaction(s)? Categories, splits, and notes on those transactions are removed. Re-import the file to restore them.",
+                    statement.original_filename,
+                    statement.period_start,
+                    statement.period_end,
+                    txn_count
+                ))
+                .wrap(),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let delete_btn = egui::Button::new(
+                    RichText::new("Delete Statement").strong().color(Color32::WHITE),
+                )
+                .fill(semantic_color(SPEND_RED, ui.visuals().dark_mode));
+                if ui
+                    .add_enabled(!app.is_background_busy(), delete_btn)
+                    .clicked()
+                {
+                    confirmed = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    cancelled = true;
+                }
+            });
+        });
+
+    if confirmed {
+        app.pending_statement_delete = None;
+        match app.db.delete_statement(sid) {
+            Ok(()) => {
+                app.set_toast(
+                    format!(
+                        "Deleted {} and {} transaction(s)",
+                        statement.original_filename, txn_count
+                    ),
+                    false,
+                );
+                app.mark_dirty();
+            }
+            Err(e) => app.set_toast(format!("Failed to delete statement: {}", e), true),
+        }
+    } else if cancelled || !open {
+        app.pending_statement_delete = None;
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -651,6 +738,55 @@ pub fn run_import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn render_import(app: &mut FinanceApp) {
+        let ctx = egui::Context::default();
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::Vec2::new(1280.0, 820.0),
+            )),
+            ..Default::default()
+        };
+        let _ = ctx.run(raw, |ctx| app.render_ui(ctx));
+    }
+
+    fn make_app() -> (FinanceApp, i64) {
+        use crate::crypto::{KeySource, MasterKey};
+        use crate::db::Database;
+        use crate::models::AccountType;
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = crate::config::AppConfig::from_data_dir(tmp.keep());
+        let db = Database::open_in_memory().unwrap();
+        let acct = db
+            .upsert_account("RBC", AccountType::Chequing, "0000", None, "CAD")
+            .unwrap();
+        let d = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
+        let sid = db
+            .insert_statement(acct.id, "feed", d, d, None, None, true, "test-1", "synthetic.pdf", None)
+            .unwrap();
+        let mut app = FinanceApp::new(db, cfg, MasterKey::from_bytes([3u8; 32]), KeySource::Ephemeral);
+        app.active_screen = crate::ui::Screen::Import;
+        (app, sid)
+    }
+
+    #[test]
+    fn statement_delete_waits_for_confirmation() {
+        let (mut app, sid) = make_app();
+        app.pending_statement_delete = Some(sid);
+        render_import(&mut app);
+        assert_eq!(app.pending_statement_delete, Some(sid));
+        assert_eq!(app.db.list_statements().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn stale_statement_delete_request_is_dropped() {
+        let (mut app, sid) = make_app();
+        app.pending_statement_delete = Some(sid + 1000);
+        render_import(&mut app);
+        assert_eq!(app.pending_statement_delete, None);
+        assert_eq!(app.db.list_statements().unwrap().len(), 1);
+    }
 
     #[test]
     fn cascade_breakdown_includes_fuzzy_in_app_and_backend() {

@@ -34,12 +34,16 @@ fn theme_accent(color: Color32, dark: bool) -> Color32 {
     }
 }
 
+const TXN_ROW_LIMIT: usize = 500;
+
 #[derive(Default)]
 pub struct TransactionsState {
     pub search: String,
     pub account_filter: Option<i64>,
     pub category_filter: Option<i64>,
     pub merchant_filter: Option<i64>,
+    pub start_date: Option<chrono::NaiveDate>,
+    pub end_date: Option<chrono::NaiveDate>,
     pub exclude_transfers: bool,
     pub only_one_offs: bool,
     // Split modal state
@@ -67,6 +71,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         "Every normalized transaction traces back to its statement line. Inline category edits automatically teach the local AI.",
     );
 
+    let dark = ui.visuals().dark_mode;
+    let subtle_col = subtle_text_color(dark);
     let accounts = app.db.list_accounts().unwrap_or_default();
     let categories = app.db.list_categories().unwrap_or_default();
     let cat_map = app.db.category_display_map().unwrap_or_default();
@@ -120,7 +126,35 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         ui.checkbox(&mut app.txns_state.exclude_transfers, "Hide Transfers");
         ui.checkbox(&mut app.txns_state.only_one_offs, "One-offs only");
 
+        if let Some(mid) = app.txns_state.merchant_filter {
+            let name = app
+                .db
+                .get_merchant(mid)
+                .ok()
+                .flatten()
+                .map(|m| m.canonical_name)
+                .unwrap_or_else(|| format!("merchant #{}", mid));
+            status_badge(ui, &format!("Merchant: {}", name), theme_accent(ACCENT_BLUE, dark));
+        }
+        if app.txns_state.start_date.is_some() || app.txns_state.end_date.is_some() {
+            let fmt = |d: Option<chrono::NaiveDate>| {
+                d.map(|d| d.format("%Y-%m-%d").to_string())
+                    .unwrap_or_else(|| "…".into())
+            };
+            status_badge(
+                ui,
+                &format!(
+                    "Dates: {} to {}",
+                    fmt(app.txns_state.start_date),
+                    fmt(app.txns_state.end_date)
+                ),
+                theme_accent(ACCENT_BLUE, dark),
+            );
+        }
+
         if app.txns_state.merchant_filter.is_some()
+            || app.txns_state.start_date.is_some()
+            || app.txns_state.end_date.is_some()
             || app.txns_state.category_filter.is_some()
             || app.txns_state.account_filter.is_some()
             || !app.txns_state.search.is_empty()
@@ -132,6 +166,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 app.txns_state.account_filter = None;
                 app.txns_state.category_filter = None;
                 app.txns_state.merchant_filter = None;
+                app.txns_state.start_date = None;
+                app.txns_state.end_date = None;
                 app.txns_state.exclude_transfers = false;
                 app.txns_state.only_one_offs = false;
             }
@@ -160,24 +196,31 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         account_id: app.txns_state.account_filter,
         category_id: app.txns_state.category_filter,
         merchant_id: app.txns_state.merchant_filter,
+        start_date: app.txns_state.start_date,
+        end_date: app.txns_state.end_date,
         exclude_transfers: app.txns_state.exclude_transfers,
         only_one_offs: app.txns_state.only_one_offs,
-        limit: Some(500),
+        limit: Some(TXN_ROW_LIMIT),
         ..Default::default()
     };
-
-    let dark = ui.visuals().dark_mode;
-    let subtle_col = subtle_text_color(dark);
 
     let rows = app.db.query_transactions(&filter).unwrap_or_default();
     let total_net: i64 = rows.iter().map(|r| r.txn.amount_cents).sum();
     ui.add(
         egui::Label::new(
-            RichText::new(format!(
-                "Showing {} transactions  •  Net sum: {}",
-                rows.len(),
-                format_cents(total_net)
-            ))
+            RichText::new(if rows.len() >= TXN_ROW_LIMIT {
+                format!(
+                    "Showing the latest {} transactions (narrow the filters to see older rows)  •  Net sum of shown: {}",
+                    rows.len(),
+                    format_cents(total_net)
+                )
+            } else {
+                format!(
+                    "Showing {} transactions  •  Net sum: {}",
+                    rows.len(),
+                    format_cents(total_net)
+                )
+            })
             .size(12.0)
             .color(subtle_col),
         )
@@ -411,8 +454,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         }
     }
     if let Some((txn_id, val)) = toggle_one_off {
-        let _ = app.db.set_transaction_one_off(txn_id, val);
-        app.mark_dirty();
+        match app.db.set_transaction_one_off(txn_id, val) {
+            Ok(()) => app.mark_dirty(),
+            Err(e) => app.set_toast(format!("Failed to update one-off flag: {}", e), true),
+        }
     }
     if let Some((txn_id, mark)) = toggle_transfer {
         let group = if mark {
@@ -420,10 +465,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         } else {
             None
         };
-        let _ = app
+        match app
             .db
-            .set_transaction_transfer_group(txn_id, group.as_deref());
-        app.mark_dirty();
+            .set_transaction_transfer_group(txn_id, group.as_deref())
+        {
+            Ok(()) => app.mark_dirty(),
+            Err(e) => app.set_toast(format!("Failed to update transfer link: {}", e), true),
+        }
     }
     if let Some((txn_id, total_cents)) = open_split {
         let existing = app.db.get_transaction_splits(txn_id).unwrap_or_default();
@@ -547,33 +595,26 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         ));
                     }
                     if ui.button("Clear Splits").clicked() {
-                        let _ = app.db.set_transaction_splits(txn_id, &[]);
-                        app.txns_state.split_txn_id = None;
-                        app.set_toast("Cleared transaction splits", false);
-                        app.mark_dirty();
+                        match app.db.set_transaction_splits(txn_id, &[]) {
+                            Ok(()) => {
+                                app.txns_state.split_txn_id = None;
+                                app.set_toast("Cleared transaction splits", false);
+                                app.mark_dirty();
+                            }
+                            Err(e) => app.set_toast(format!("Split error: {}", e), true),
+                        }
                     }
-                    if ui
-                        .add_enabled(remaining == 0, egui::Button::new("Save Splits"))
-                        .clicked()
-                    {
-                        let parsed: Vec<(i64, i64, Option<String>)> = app
-                            .txns_state
-                            .split_rows
-                            .iter()
-                            .filter_map(|(cid, a, n)| {
-                                parse_amount_cents(a).map(|c| {
-                                    (
-                                        *cid,
-                                        c,
-                                        if n.trim().is_empty() {
-                                            None
-                                        } else {
-                                            Some(n.trim().to_string())
-                                        },
-                                    )
-                                })
-                            })
-                            .collect();
+                    let parsed = parse_split_rows(&app.txns_state.split_rows);
+                    let save_btn = ui.add_enabled(
+                        remaining == 0 && parsed.is_some(),
+                        egui::Button::new("Save Splits"),
+                    );
+                    if parsed.is_none() {
+                        save_btn
+                            .clone()
+                            .on_disabled_hover_text("Every split needs a valid amount.");
+                    }
+                    if let (true, Some(parsed)) = (save_btn.clicked(), parsed) {
                         match app.db.set_transaction_splits(txn_id, &parsed) {
                             Ok(()) => {
                                 app.txns_state.split_txn_id = None;
@@ -655,9 +696,16 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     ui.label("Priority:");
                     ui.add(egui::DragValue::new(&mut app.txns_state.rule_priority).range(1..=500));
                     if ui.button("Save Rule").clicked() {
-                        if let Some(cid) = app.txns_state.rule_category_id {
+                        let pattern = app.txns_state.rule_pattern.trim().to_string();
+                        if let Err(msg) = validate_rule_input(
+                            &pattern,
+                            app.txns_state.rule_match_type,
+                            app.txns_state.rule_category_id,
+                        ) {
+                            app.set_toast(msg, true);
+                        } else if let Some(cid) = app.txns_state.rule_category_id {
                             match app.db.upsert_user_rule(
-                                &app.txns_state.rule_pattern,
+                                &pattern,
                                 app.txns_state.rule_match_type,
                                 None,
                                 None,
@@ -683,6 +731,37 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
 }
 
+/// Parses every split row; `None` if any amount is blank or invalid so no row is silently dropped.
+fn parse_split_rows(rows: &[(i64, String, String)]) -> Option<Vec<(i64, i64, Option<String>)>> {
+    rows.iter()
+        .map(|(cid, a, n)| {
+            parse_amount_cents(a).map(|c| {
+                let note = n.trim();
+                (*cid, c, (!note.is_empty()).then(|| note.to_string()))
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn validate_rule_input(
+    pattern: &str,
+    match_type: RuleMatchType,
+    category_id: Option<i64>,
+) -> Result<(), String> {
+    if pattern.trim().is_empty() {
+        return Err("Enter a rule pattern.".into());
+    }
+    if category_id.is_none() {
+        return Err("Select a category for the rule.".into());
+    }
+    if match_type == RuleMatchType::Regex {
+        if let Err(e) = regex::Regex::new(pattern.trim()) {
+            return Err(format!("Invalid regex: {}", e));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -692,6 +771,34 @@ mod tests {
     use crate::models::{AccountType, CategorySource};
     use crate::ui::Screen;
     use chrono::NaiveDate;
+
+    #[test]
+    fn parse_split_rows_rejects_any_invalid_amount() {
+        let ok = vec![
+            (1, "-12.50".to_string(), " lunch ".to_string()),
+            (2, "-7.50".to_string(), String::new()),
+        ];
+        assert_eq!(
+            parse_split_rows(&ok),
+            Some(vec![(1, -1250, Some("lunch".into())), (2, -750, None)])
+        );
+        let bad = vec![
+            (1, "-20.00".to_string(), String::new()),
+            (2, "abc".to_string(), String::new()),
+        ];
+        assert_eq!(parse_split_rows(&bad), None);
+        let blank = vec![(1, "".to_string(), String::new())];
+        assert_eq!(parse_split_rows(&blank), None);
+    }
+
+    #[test]
+    fn validate_rule_input_checks_pattern_category_and_regex() {
+        assert!(validate_rule_input("  ", RuleMatchType::Contains, Some(1)).is_err());
+        assert!(validate_rule_input("COSTCO", RuleMatchType::Contains, None).is_err());
+        assert!(validate_rule_input("(unclosed", RuleMatchType::Regex, Some(1)).is_err());
+        assert!(validate_rule_input(r"^COSTCO\s+#\d+", RuleMatchType::Regex, Some(1)).is_ok());
+        assert!(validate_rule_input("COSTCO", RuleMatchType::Merchant, Some(1)).is_ok());
+    }
 
     fn make_test_app() -> FinanceApp {
         let tmp = tempfile::tempdir().unwrap();

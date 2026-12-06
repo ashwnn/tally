@@ -913,6 +913,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
     let c_electronics = cat("Shopping > Electronics");
     let c_personal_care = cat("Shopping > Personal Care");
     let c_subscriptions = cat("Entertainment > Subscriptions");
+    let c_events = cat("Entertainment > Events & Recreation");
     let c_health = cat("Health > Pharmacy & Medical");
     let c_gym = cat("Health > Fitness & Wellness");
     let c_travel = cat("Travel > Flights & Hotels");
@@ -1028,7 +1029,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             cheq.id,
             st_c,
             d(2025, month, 12),
-            -(7_450 + bump),
+            -(7_450 + bump * 3),
             "BC HYDRO ELECTRICITY BILL",
             Some("BC Hydro"),
             Some(c_utilities),
@@ -1040,7 +1041,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 15),
-            -7_500,
+            -(7_500 + bump * 3),
             "TELUS MOBILITY MONTHLY AUTOPAY",
             Some("Telus Mobility"),
             Some(c_internet),
@@ -1052,7 +1053,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 16),
-            -6_160,
+            -(6_160 + bump * 2),
             "NOVUS ENTERTAINMENT INTERNET",
             Some("Novus Internet"),
             Some(c_internet),
@@ -1090,7 +1091,8 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 18),
-            -2_800,
+            // October price bump exercises the PRICE UP badge / insight.
+            -(2_800 + if month == 10 { 399 } else { 0 }),
             "OPENAI *CHATGPT SUBSCR",
             Some("OpenAI"),
             Some(c_subscriptions),
@@ -1119,7 +1121,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 3),
-            -(12_840 + bump),
+            -(12_840 + bump * 5),
             "SAVE-ON-FOODS #982 VANCOUVER",
             Some("Save-On-Foods"),
             Some(c_groceries),
@@ -1131,7 +1133,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 11),
-            -21_000,
+            -(21_000 - (m_idx % 2) as i64 * 4_000 + bump * 2),
             "COSTCO WHOLESALE W156 BURNABY",
             Some("Costco Wholesale"),
             Some(c_groceries),
@@ -1146,7 +1148,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 19),
-            -(8_620 + bump),
+            -(8_620 + bump * 4),
             "NO FRILLS #3612 VANCOUVER",
             Some("No Frills"),
             Some(c_groceries),
@@ -1158,7 +1160,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 26),
-            -(10_950 + bump),
+            -(10_950 + bump * 4),
             "SAVE-ON-FOODS #982 VANCOUVER",
             Some("Save-On-Foods"),
             Some(c_groceries),
@@ -1172,7 +1174,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 6),
-            -(4_680 + bump),
+            -(4_680 + bump * 3),
             "NOODE HOUSE ROBSON VANCOUVER BC",
             Some("Noode House"),
             Some(c_restaurants),
@@ -1199,7 +1201,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 22),
-            -3_240,
+            -(3_240 + bump * 2),
             "RAMEN DANBO KITSILANO",
             Some("Ramen Danbo"),
             Some(c_restaurants),
@@ -1213,7 +1215,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 9),
-            -2_190,
+            -(2_190 + bump * 3),
             "CHIPOTLE MEXICAN GRILL #2104",
             Some("Chipotle"),
             Some(c_fast_food),
@@ -1237,7 +1239,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 4),
-            -675,
+            -(675 + bump * 2),
             "STARBUCKS COFFEE #1234",
             Some("Starbucks"),
             Some(c_coffee),
@@ -1249,7 +1251,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             amex.id,
             st_a,
             d(2025, month, 17),
-            -845,
+            -(845 + bump * 2),
             "JJ BEAN COFFEE ROASTERS",
             Some("JJ Bean Coffee"),
             Some(c_coffee),
@@ -1264,7 +1266,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 24),
-            -560,
+            -(560 + bump * 2),
             "TIM HORTONS #4419 VANCOUVER",
             Some("Tim Hortons"),
             Some(c_coffee),
@@ -1278,7 +1280,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 13),
-            -(5_420 + bump),
+            -(5_420 + bump * 3),
             "BC LIQUOR STORE #118 CAMBIE",
             Some("BC Liquor"),
             Some(c_alcohol),
@@ -1290,7 +1292,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 25),
-            -4_250,
+            -(4_250 + bump * 3),
             "VALUE BUDS CANNABIS VANCOUVER",
             Some("Value Buds Cannabis"),
             Some(c_alcohol),
@@ -1319,7 +1321,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 18),
-            -(6_850 + bump),
+            -(6_850 + bump * 3),
             "SHELL CANADA C04182",
             Some("Shell Canada"),
             Some(c_gas),
@@ -1345,7 +1347,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             visa.id,
             st_v,
             d(2025, month, 20),
-            -8_450,
+            -(8_450 + bump * 3),
             "SHOPPERS DRUG MART #2210",
             Some("Shoppers Drug Mart"),
             Some(c_health),
@@ -1397,6 +1399,23 @@ fn seed_visual_test_db() -> SeededTestEnv {
             0.99,
             None,
         );
+
+        // Movie club renews on the 29th — lands after the ledger's "today"
+        // (Oct ~27), so its budget shows "at risk" on projected spend.
+        if month != 10 {
+            add_txn(
+                visa.id,
+                None,
+                d(2025, month, 29),
+                -3_000,
+                "LANDMARK CINEMAS MOVIE CLUB",
+                Some("Landmark Movie Club"),
+                Some(c_events),
+                CategorySource::Rule,
+                0.98,
+                None,
+            );
+        }
     }
 
     // Extra category variety: Clothing, Electronics (one-off), Travel (one-off), Anomaly spike
@@ -1463,20 +1482,36 @@ fn seed_visual_test_db() -> SeededTestEnv {
         None,
     );
 
+    // Possible duplicate charge in October -> PossibleDuplicate insight.
+    for day in [8u32, 9] {
+        add_txn(
+            amex.id,
+            Some(stmt_amex),
+            d(2025, 10, day),
+            -4_599,
+            "PETSMART #2201 KINGSWAY",
+            Some("PetSmart"),
+            Some(c_shopping),
+            CategorySource::Rule,
+            0.97,
+            None,
+        );
+    }
+
     // 4) Two Transaction Splits
     db.set_transaction_splits(
         split_costco_id,
         &[
-            (c_groceries, -14_500, Some("Weekly bulk groceries".into())),
-            (c_shopping, -6_500, Some("Household supplies".into())),
+            (c_groceries, -13_000, Some("Weekly bulk groceries".into())),
+            (c_shopping, -5_500, Some("Household supplies".into())),
         ],
     )
     .unwrap();
     db.set_transaction_splits(
         split_shoppers_id,
         &[
-            (c_health, -5_200, Some("Prescription & vitamins".into())),
-            (c_personal_care, -3_250, Some("Toiletries".into())),
+            (c_health, -6_400, Some("Prescription & vitamins".into())),
+            (c_personal_care, -4_300, Some("Toiletries".into())),
         ],
     )
     .unwrap();
@@ -1710,7 +1745,15 @@ fn seed_visual_test_db() -> SeededTestEnv {
     )
     .unwrap();
 
-    // 9) Construct FinanceApp and seed 2 realistic import_log entries for Import screen
+    // 9) Monthly budgets: one of each state for the Budgets card.
+    // Restaurants ~$745 to-date vs $500 -> Over.
+    db.upsert_budget(c_restaurants, 50_000).unwrap();
+    // Movie club renews Oct 29 (after "today") -> projected $30 vs $25 -> At Risk.
+    db.upsert_budget(c_events, 2_500).unwrap();
+    // Internet & phone ~$137/mo steady vs $200 -> On Track.
+    db.upsert_budget(c_internet, 20_000).unwrap();
+
+    // 10) Construct FinanceApp and seed 2 realistic import_log entries for Import screen
     let mut app = FinanceApp::new(db, cfg, key, KeySource::Ephemeral);
     app.import_log = vec![
         ImportLogEntry {
@@ -1861,7 +1904,12 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         ("review", Screen::Review, None),
         ("spending_overview", Screen::Spending, Some(SpendingSubTab::Overview)),
         ("spending_trends", Screen::Spending, Some(SpendingSubTab::Trends)),
-        ("spending_merchants", Screen::Spending, Some(SpendingSubTab::Merchants)),
+        ("spending_habits", Screen::Spending, Some(SpendingSubTab::Habits)),
+        (
+            "spending_subscriptions",
+            Screen::Spending,
+            Some(SpendingSubTab::Subscriptions),
+        ),
         (
             "spending_changes",
             Screen::Spending,
@@ -1924,7 +1972,7 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
     }
 
     let report_path = harness.write_audit_report();
-    assert_eq!(harness.report.total_screenshots, 38);
+    assert_eq!(harness.report.total_screenshots, 41);
     assert!(report_path.exists());
 
     // Print concise visual audit summary for `--nocapture` runs

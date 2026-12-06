@@ -120,7 +120,9 @@ pub struct FinanceApp {
     pub upload_dialog: UploadDialogState,
     pub bg_progress: Option<BackgroundJobProgress>,
     pub last_batch_cascade: Option<CascadeStats>,
+    pub pending_statement_delete: Option<i64>,
     bg_rx: Option<Receiver<BackgroundMsg>>,
+    bg_cancellable: bool,
 }
 
 impl FinanceApp {
@@ -130,13 +132,14 @@ impl FinanceApp {
         master_key: MasterKey,
         key_source: KeySource,
     ) -> Self {
+        let dark_mode = !config.light_mode;
         let mut app = Self {
             db,
             config,
             master_key,
             key_source,
             active_screen: Screen::Import,
-            dark_mode: true,
+            dark_mode,
             use_ollama_on_import: true,
             import_log: Vec::new(),
             txns_state: TransactionsState::default(),
@@ -153,7 +156,9 @@ impl FinanceApp {
             upload_dialog: UploadDialogState::default(),
             bg_progress: None,
             last_batch_cascade: None,
+            pending_statement_delete: None,
             bg_rx: None,
+            bg_cancellable: true,
         };
         app.refresh_counts();
         app
@@ -226,6 +231,7 @@ impl FinanceApp {
             cancel_flag: Arc::clone(&cancel_flag),
         });
         self.bg_rx = Some(rx);
+        self.bg_cancellable = true;
 
         let bg_config = self.config.clone();
         let bg_key = self.master_key.clone();
@@ -383,6 +389,8 @@ impl FinanceApp {
             cancel_flag,
         });
         self.bg_rx = Some(rx);
+        // The categorization cascade has no cancellation hook, so do not offer Cancel.
+        self.bg_cancellable = false;
 
         let bg_config = self.config.clone();
         let bg_key = self.master_key.clone();
@@ -556,8 +564,13 @@ impl FinanceApp {
         }
 
         if finished_job || disconnected {
+            if !finished_job {
+                self.set_toast("Background task stopped unexpectedly before finishing.", true);
+                self.mark_dirty();
+            }
             self.bg_progress = None;
             self.bg_rx = None;
+            self.bg_cancellable = true;
             ctx.request_repaint();
         }
     }
@@ -589,13 +602,24 @@ impl FinanceApp {
     /// Exposed publicly so headless visual tests can render any screen directly.
     pub fn render_ui(&mut self, ctx: &egui::Context) {
         self.poll_background_jobs(ctx);
+        goals_screen::poll_advisor_jobs(self);
+        settings_screen::poll_settings_jobs(self);
         self.refresh_counts();
 
         // Keyboard shortcut: Ctrl+Z for Undo
-        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Z)) {
-            if let Ok(Some(msg)) = self.db.undo_last_category_edit() {
-                self.set_toast(msg, false);
-                self.mark_dirty();
+        // Skipped while a text field has focus so Ctrl+Z there only undoes typing.
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| {
+                i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z)
+            })
+        {
+            match self.db.undo_last_category_edit() {
+                Ok(Some(msg)) => {
+                    self.set_toast(msg, false);
+                    self.mark_dirty();
+                }
+                Ok(None) => self.set_toast("Nothing to undo", false),
+                Err(e) => self.set_toast(format!("Undo failed: {}", e), true),
             }
         }
 
@@ -665,9 +689,10 @@ impl FinanceApp {
                             .truncate(),
                         );
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add_enabled(!is_cancelling, egui::Button::new("Cancel"))
-                                .clicked()
+                            if self.bg_cancellable
+                                && ui
+                                    .add_enabled(!is_cancelling, egui::Button::new("Cancel"))
+                                    .clicked()
                             {
                                 prog.cancel_flag.store(true, Ordering::Relaxed);
                                 if let Some(ref mut live) = self.bg_progress {
@@ -726,10 +751,26 @@ impl FinanceApp {
                     } else {
                         label.to_string()
                     };
-                    let btn = egui::Button::new(RichText::new(text).size(13.5))
+                    let mut rich = RichText::new(text).size(13.5);
+                    if selected {
+                        rich = rich.strong().color(sidebar_accent);
+                    }
+                    let mut btn = egui::Button::new(rich)
                         .selected(selected)
                         .min_size(Vec2::new(nav_btn_width, 32.0));
+                    if selected {
+                        btn = btn
+                            .fill(if self.dark_mode {
+                                Color32::from_rgba_unmultiplied(79, 156, 249, 30)
+                            } else {
+                                Color32::from_rgb(222, 235, 255)
+                            })
+                            .stroke(Stroke::new(1.0_f32, sidebar_accent));
+                    }
                     if ui.add(btn).clicked() {
+                        if self.active_screen != scr {
+                            self.pending_statement_delete = None;
+                        }
                         self.active_screen = scr;
                     }
                     ui.add_space(2.0);
@@ -1127,14 +1168,12 @@ impl FinanceApp {
                     forced_account_id,
                 })
                 .collect();
-            self.upload_dialog.rejected_files.clear();
-            self.upload_dialog.open = false;
+            self.upload_dialog = UploadDialogState::default();
             self.active_screen = Screen::Import;
             self.start_background_import(ctx, requests, use_llm);
         } else if !keep_open || cancel_clicked {
-            self.upload_dialog.open = false;
-            self.upload_dialog.files.clear();
-            self.upload_dialog.rejected_files.clear();
+            // Also drops any forced parser/account so they cannot leak into the next batch.
+            self.upload_dialog = UploadDialogState::default();
         }
     }
 }
@@ -1142,6 +1181,10 @@ impl FinanceApp {
 impl eframe::App for FinanceApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.render_ui(ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::categorize::local_runtime::shutdown_global_llama_manager();
     }
 }
 
@@ -1324,7 +1367,7 @@ pub fn launch_desktop_app(
         "Tally",
         options,
         Box::new(move |cc| {
-            apply_theme(&cc.egui_ctx, true);
+            apply_theme(&cc.egui_ctx, !config.light_mode);
             Ok(Box::new(FinanceApp::new(db, config, master_key, key_source)))
         }),
     )

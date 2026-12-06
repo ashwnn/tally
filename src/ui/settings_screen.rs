@@ -12,6 +12,8 @@ use crate::ui::theme::{
 use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Ui};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use zeroize::Zeroizing;
 use std::time::{Duration, Instant};
 
 fn subtle_text(dark: bool) -> Color32 {
@@ -106,6 +108,178 @@ pub struct SettingsState {
     cached_llama_status: Option<(Instant, LlamaRuntimeStatus)>,
     cached_micro_model_rev: Option<u64>,
     cached_micro_model_stats: Option<MicroModelStats>,
+    job_rx: Option<Receiver<SettingsJobResult>>,
+    job_label: Option<&'static str>,
+    pending_rule_delete: Option<i64>,
+}
+
+/// Outcome of slow Settings actions (backups, network probes, llama-server start-up)
+/// that run on a worker thread so the UI never freezes.
+enum SettingsJobResult {
+    Backup(Result<(usize, PathBuf), String>),
+    Verify(Result<usize, String>),
+    Ollama(Result<Vec<String>, String>),
+    LlamaStart(Result<String, String>),
+}
+
+impl SettingsState {
+    pub fn is_job_running(&self) -> bool {
+        self.job_rx.is_some()
+    }
+}
+
+fn spawn_settings_job(
+    app: &mut FinanceApp,
+    ctx: &egui::Context,
+    label: &'static str,
+    job: impl FnOnce() -> SettingsJobResult + Send + 'static,
+) {
+    if app.settings_state.job_rx.is_some() {
+        app.set_toast("Another settings task is still running.", true);
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("tally-settings-job".to_string())
+        .spawn(move || {
+            let _ = tx.send(job());
+            repaint.request_repaint();
+        });
+    match spawned {
+        Ok(_) => {
+            app.settings_state.job_rx = Some(rx);
+            app.settings_state.job_label = Some(label);
+        }
+        Err(e) => app.set_toast(format!("Failed to start {}: {}", label, e), true),
+    }
+}
+
+/// Applies finished Settings worker results. Called every frame from the app shell.
+pub fn poll_settings_jobs(app: &mut FinanceApp) {
+    let Some(rx) = app.settings_state.job_rx.as_ref() else {
+        return;
+    };
+    let result = match rx.try_recv() {
+        Ok(result) => result,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => {
+            let label = app.settings_state.job_label.take().unwrap_or("settings task");
+            app.settings_state.job_rx = None;
+            app.set_toast(format!("The {} stopped unexpectedly.", label), true);
+            return;
+        }
+    };
+    app.settings_state.job_rx = None;
+    app.settings_state.job_label = None;
+    match result {
+        SettingsJobResult::Backup(Ok((bytes, dest))) => app.set_toast(
+            format!(
+                "Exported encrypted backup ({} bytes) to {}",
+                bytes,
+                dest.display()
+            ),
+            false,
+        ),
+        SettingsJobResult::Backup(Err(e)) => app.set_toast(format!("Backup failed: {}", e), true),
+        SettingsJobResult::Verify(Ok(count)) => app.set_toast(
+            format!("Backup verified! Contains {} readable transactions.", count),
+            false,
+        ),
+        SettingsJobResult::Verify(Err(e)) => {
+            app.set_toast(format!("Backup verify failed: {}", e), true)
+        }
+        SettingsJobResult::Ollama(Ok(models)) => {
+            let msg = if models.is_empty() {
+                "Connected to Ollama (no models installed yet)".to_string()
+            } else {
+                format!("Connected! Installed models: {}", models.join(", "))
+            };
+            app.settings_state.ollama_status = Some(msg);
+            app.set_toast("Ollama connection succeeded", false);
+        }
+        SettingsJobResult::Ollama(Err(e)) => {
+            app.settings_state.ollama_status = Some(format!("Offline / Error: {}", e));
+            app.set_toast(format!("Ollama connection failed: {}", e), true);
+        }
+        SettingsJobResult::LlamaStart(Ok(endpoint)) => {
+            app.settings_state.cached_llama_status = None;
+            app.set_toast(format!("Managed llama-server running at {}", endpoint), false);
+        }
+        SettingsJobResult::LlamaStart(Err(e)) => {
+            app.settings_state.cached_llama_status = None;
+            app.set_toast(format!("Failed to start llama-server: {}", e), true);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum BackupAction {
+    Export,
+    Verify,
+}
+
+fn run_backup_action(app: &mut FinanceApp, ctx: &egui::Context, action: BackupAction) {
+    if let Err(msg) = validate_backup_passphrase(&app.settings_state.backup_passphrase) {
+        app.set_toast(msg, true);
+        return;
+    }
+    let path = match action {
+        BackupAction::Export => rfd::FileDialog::new()
+            .set_file_name("tally-backup.tally.enc")
+            .save_file(),
+        BackupAction::Verify => rfd::FileDialog::new()
+            .add_filter("Encrypted Backup", &["enc"])
+            .pick_file(),
+    };
+    let Some(path) = path else {
+        return;
+    };
+    // Move the passphrase out of the UI buffer; it is wiped when the worker finishes.
+    let passphrase = Zeroizing::new(std::mem::take(&mut app.settings_state.backup_passphrase));
+    match action {
+        BackupAction::Export => {
+            let cfg = app.config.clone();
+            let key = app.master_key.clone();
+            spawn_settings_job(app, ctx, "encrypted backup", move || {
+                let res = Database::open(&cfg.db_path, Some(&key))
+                    .and_then(|db| db.export_encrypted_backup(&path, &passphrase))
+                    .map(|bytes| (bytes, path))
+                    .map_err(|e| e.to_string());
+                SettingsJobResult::Backup(res)
+            });
+        }
+        BackupAction::Verify => {
+            spawn_settings_job(app, ctx, "backup verification", move || {
+                let tmp = std::env::temp_dir()
+                    .join(format!("lfm_verify_{}.db", uuid::Uuid::new_v4()));
+                let res = Database::restore_encrypted_backup(&path, &passphrase, &tmp)
+                    .map_err(|e| e.to_string());
+                remove_scratch_db(&tmp);
+                SettingsJobResult::Verify(res)
+            });
+        }
+    }
+    if app.settings_state.is_job_running() {
+        app.set_toast("Working on backup in the background…", false);
+    }
+}
+
+fn validate_backup_passphrase(passphrase: &str) -> Result<(), String> {
+    if passphrase.chars().count() < 6 {
+        Err("Backup passphrase must be at least 6 characters.".into())
+    } else {
+        Ok(())
+    }
+}
+
+/// Removes a scratch database and its SQLite sidecar files.
+fn remove_scratch_db(path: &std::path::Path) {
+    for suffix in ["", "-wal", "-shm", "-journal"] {
+        let mut name = path.as_os_str().to_os_string();
+        name.push(suffix);
+        let _ = std::fs::remove_file(PathBuf::from(name));
+    }
 }
 
 fn format_model_size_mb(bytes: u64) -> String {
@@ -141,13 +315,31 @@ fn get_or_refresh_llama_status(app: &mut FinanceApp, force: bool) -> LlamaRuntim
             .is_none_or(|(ts, _)| ts.elapsed() > Duration::from_secs(2));
 
     if needs_refresh {
-        let status = {
-            let mgr_arc = global_llama_manager();
-            let mut mgr = mgr_arc.lock().unwrap_or_else(|e| e.into_inner());
-            mgr.status(&app.config)
+        // A worker may hold the manager while llama-server boots; never block the UI on it.
+        let mgr_arc = global_llama_manager();
+        let status = match mgr_arc.try_lock() {
+            Ok(mut mgr) => Some(mgr.status(&app.config)),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner().status(&app.config)),
+            Err(std::sync::TryLockError::WouldBlock) => None,
         };
-        app.settings_state.cached_llama_status = Some((Instant::now(), status.clone()));
-        status
+        if let Some(status) = status {
+            app.settings_state.cached_llama_status = Some((Instant::now(), status.clone()));
+            return status;
+        }
+        if let Some((_, cached)) = app.settings_state.cached_llama_status.as_ref() {
+            return cached.clone();
+        }
+        LlamaRuntimeStatus {
+            backend_active: "busy".to_string(),
+            llama_binary_found: None,
+            llama_model_found: None,
+            running: false,
+            pid: None,
+            endpoint: app.config.llama_endpoint_url(),
+            model_name: None,
+            discovered_models: Vec::new(),
+            last_error: None,
+        }
     } else {
         app.settings_state
             .cached_llama_status
@@ -225,6 +417,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             let mut test_ollama_clicked = false;
             let mut run_bg_categorize_clicked = false;
             let bg_busy = app.is_background_busy();
+            let job_busy = app.settings_state.is_job_running();
 
             section_card(
                 ui,
@@ -493,7 +686,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     ui.horizontal_wrapped(|ui| {
                         if ui
                             .add_enabled(
-                                !llama_status.running,
+                                !llama_status.running && !job_busy,
                                 egui::Button::new("Start llama-server"),
                             )
                             .clicked()
@@ -502,7 +695,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         }
                         if ui
                             .add_enabled(
-                                llama_status.running,
+                                llama_status.running && !job_busy,
                                 egui::Button::new("Stop llama-server"),
                             )
                             .clicked()
@@ -592,7 +785,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             egui::TextEdit::singleline(&mut app.config.ollama_embed_model)
                                 .desired_width(185.0),
                         );
-                        if ui.button("Test Connection").clicked() {
+                        if ui
+                            .add_enabled(!job_busy, egui::Button::new("Test Connection"))
+                            .clicked()
+                        {
                             test_ollama_clicked = true;
                         }
                     });
@@ -669,17 +865,14 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             if start_llama_clicked {
                 sync_llama_paths_to_config(&app.settings_state, &mut app.config);
-                let res = {
+                let cfg = app.config.clone();
+                spawn_settings_job(app, ui.ctx(), "llama-server start-up", move || {
                     let mgr_arc = global_llama_manager();
                     let mut mgr = mgr_arc.lock().unwrap_or_else(|e| e.into_inner());
-                    mgr.start(&app.config)
-                };
-                match res {
-                    Ok(endpoint) => app.set_toast(
-                        format!("Managed llama-server running at {}", endpoint),
-                        false,
-                    ),
-                    Err(e) => app.set_toast(format!("Failed to start llama-server: {}", e), true),
+                    SettingsJobResult::LlamaStart(mgr.start(&cfg).map_err(|e| e.to_string()))
+                });
+                if app.settings_state.is_job_running() {
+                    app.set_toast("Starting llama-server…", false);
                 }
                 invalidate_llama_cache = true;
             }
@@ -701,20 +894,16 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 invalidate_llama_cache = true;
             }
             if test_ollama_clicked {
-                match OllamaClient::new(&app.config).and_then(|c| c.health_check()) {
-                    Ok(models) => {
-                        let msg = if models.is_empty() {
-                            "Connected to Ollama (no models installed yet)".to_string()
-                        } else {
-                            format!("Connected! Installed models: {}", models.join(", "))
-                        };
-                        app.settings_state.ollama_status = Some(msg);
-                        app.set_toast("Ollama connection succeeded", false);
-                    }
-                    Err(e) => {
-                        app.settings_state.ollama_status = Some(format!("Offline / Error: {}", e));
-                        app.set_toast(format!("Ollama connection failed: {}", e), true);
-                    }
+                let cfg = app.config.clone();
+                spawn_settings_job(app, ui.ctx(), "Ollama connection test", move || {
+                    SettingsJobResult::Ollama(
+                        OllamaClient::new(&cfg)
+                            .and_then(|c| c.health_check())
+                            .map_err(|e| e.to_string()),
+                    )
+                });
+                if app.settings_state.is_job_running() {
+                    app.settings_state.ollama_status = Some("Testing connection…".to_string());
                 }
             }
             if run_bg_categorize_clicked {
@@ -884,6 +1073,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             // =================================================================
             // 4. Security, Encrypted Backup & Ledger Export
             // =================================================================
+            let mut backup_action: Option<BackupAction> = None;
             section_card(
                 ui,
                 "Security, Encrypted Backup & Ledger Export",
@@ -928,54 +1118,20 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 .hint_text("min 6 chars")
                                 .desired_width(175.0),
                         );
-                        if ui.button("Export Encrypted Backup (.tally.enc)").clicked() {
-                            if let Some(dest) = rfd::FileDialog::new()
-                                .set_file_name("tally-backup.tally.enc")
-                                .save_file()
-                            {
-                                match app.db.export_encrypted_backup(
-                                    &dest,
-                                    &app.settings_state.backup_passphrase,
-                                ) {
-                                    Ok(bytes) => app.set_toast(
-                                        format!(
-                                            "Exported encrypted backup ({} bytes) to {}",
-                                            bytes,
-                                            dest.display()
-                                        ),
-                                        false,
-                                    ),
-                                    Err(e) => app.set_toast(format!("Backup failed: {}", e), true),
-                                }
-                            }
+                        if ui
+                            .add_enabled(
+                                !job_busy,
+                                egui::Button::new("Export Encrypted Backup (.tally.enc)"),
+                            )
+                            .clicked()
+                        {
+                            backup_action = Some(BackupAction::Export);
                         }
-                        if ui.button("Verify Backup Restore").clicked() {
-                            if let Some(src) = rfd::FileDialog::new()
-                                .add_filter("Encrypted Backup", &["enc"])
-                                .pick_file()
-                            {
-                                let tmp = std::env::temp_dir()
-                                    .join(format!("lfm_verify_{}.db", uuid::Uuid::new_v4()));
-                                match Database::restore_encrypted_backup(
-                                    &src,
-                                    &app.settings_state.backup_passphrase,
-                                    &tmp,
-                                ) {
-                                    Ok(count) => {
-                                        let _ = std::fs::remove_file(&tmp);
-                                        app.set_toast(
-                                            format!(
-                                                "Backup verified! Contains {} readable transactions.",
-                                                count
-                                            ),
-                                            false,
-                                        );
-                                    }
-                                    Err(e) => {
-                                        app.set_toast(format!("Backup verify failed: {}", e), true)
-                                    }
-                                }
-                            }
+                        if ui
+                            .add_enabled(!job_busy, egui::Button::new("Verify Backup Restore"))
+                            .clicked()
+                        {
+                            backup_action = Some(BackupAction::Verify);
                         }
                         if ui.button("Export Full Ledger CSV").clicked() {
                             if let Some(dest) = rfd::FileDialog::new()
@@ -996,6 +1152,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     });
                 },
             );
+
+            if let Some(action) = backup_action {
+                run_backup_action(app, ui.ctx(), action);
+            }
 
             ui.add_space(12.0);
 
@@ -1040,9 +1200,19 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             );
 
             if let Some((aid, name)) = rename_req {
-                let _ = app.db.update_account_nickname(aid, &name);
-                app.set_toast("Updated account nickname", false);
-                app.mark_dirty();
+                let name = name.trim().to_string();
+                if name.is_empty() {
+                    app.set_toast("Account nickname cannot be empty.", true);
+                } else {
+                    match app.db.update_account_nickname(aid, &name) {
+                        Ok(()) => {
+                            app.settings_state.account_rename_bufs.insert(aid, name);
+                            app.set_toast("Updated account nickname", false);
+                            app.mark_dirty();
+                        }
+                        Err(e) => app.set_toast(format!("Rename failed: {}", e), true),
+                    }
+                }
             }
 
             ui.add_space(12.0);
@@ -1242,7 +1412,12 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                                         .size(11.5)
                                                         .color(subtle_col),
                                                 );
-                                                if ui.small_button("Delete").clicked() {
+                                                let confirming = app
+                                                    .settings_state
+                                                    .pending_rule_delete
+                                                    == Some(r.id);
+                                                let lbl = if confirming { "Confirm Delete" } else { "Delete" };
+                                                if ui.small_button(lbl).clicked() {
                                                     del_rule = Some(r.id);
                                                 }
                                                 ui.end_row();
@@ -1255,32 +1430,46 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             );
 
             if add_rule_clicked {
-                if let Some(cid) = app.settings_state.new_rule_category {
-                    if !app.settings_state.new_rule_pattern.trim().is_empty() {
-                        match app.db.upsert_user_rule(
-                            &app.settings_state.new_rule_pattern,
-                            app.settings_state.new_rule_match_type,
-                            None,
-                            None,
-                            None,
-                            cid,
-                            app.settings_state.new_rule_priority,
-                            "user_settings",
-                        ) {
-                            Ok(_) => {
-                                app.settings_state.new_rule_pattern.clear();
-                                app.set_toast("Added categorization rule", false);
-                                app.mark_dirty();
-                            }
-                            Err(e) => app.set_toast(format!("Rule error: {}", e), true),
+                let pattern = app.settings_state.new_rule_pattern.trim().to_string();
+                if let Err(msg) = crate::ui::transactions_screen::validate_rule_input(
+                    &pattern,
+                    app.settings_state.new_rule_match_type,
+                    app.settings_state.new_rule_category,
+                ) {
+                    app.set_toast(msg, true);
+                } else if let Some(cid) = app.settings_state.new_rule_category {
+                    match app.db.upsert_user_rule(
+                        &pattern,
+                        app.settings_state.new_rule_match_type,
+                        None,
+                        None,
+                        None,
+                        cid,
+                        app.settings_state.new_rule_priority,
+                        "user_settings",
+                    ) {
+                        Ok(_) => {
+                            app.settings_state.new_rule_pattern.clear();
+                            app.set_toast("Added categorization rule", false);
+                            app.mark_dirty();
                         }
+                        Err(e) => app.set_toast(format!("Rule error: {}", e), true),
                     }
                 }
             }
             if let Some(rid) = del_rule {
-                let _ = app.db.delete_rule(rid);
-                app.set_toast("Deleted rule", false);
-                app.mark_dirty();
+                if app.settings_state.pending_rule_delete == Some(rid) {
+                    app.settings_state.pending_rule_delete = None;
+                    match app.db.delete_rule(rid) {
+                        Ok(()) => {
+                            app.set_toast("Deleted rule", false);
+                            app.mark_dirty();
+                        }
+                        Err(e) => app.set_toast(format!("Delete rule failed: {}", e), true),
+                    }
+                } else {
+                    app.settings_state.pending_rule_delete = Some(rid);
+                }
             }
 
             ui.add_space(12.0);
@@ -1304,6 +1493,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         {
                             app.dark_mode = !app.dark_mode;
                             crate::ui::theme::apply_theme(ui.ctx(), app.dark_mode);
+                            app.config.light_mode = !app.dark_mode;
+                            if let Err(e) = app.config.save() {
+                                app.set_toast(format!("Could not save theme preference: {}", e), true);
+                            }
                         }
                         status_badge(
                             ui,
@@ -1361,6 +1554,36 @@ mod tests {
     use crate::crypto::{KeySource, MasterKey};
     use crate::db::Database;
     use crate::ui::Screen;
+
+    #[test]
+    fn backup_passphrase_requires_six_characters() {
+        assert!(validate_backup_passphrase("abc").is_err());
+        assert!(validate_backup_passphrase("ééééé").is_err());
+        assert!(validate_backup_passphrase("secret").is_ok());
+    }
+
+    #[test]
+    fn settings_job_results_are_applied_and_channel_cleared() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AppConfig::from_data_dir(tmp.keep());
+        let db = Database::open_in_memory().unwrap();
+        let mut app = FinanceApp::new(db, cfg, MasterKey::from_bytes([5u8; 32]), KeySource::Ephemeral);
+        let ctx = egui::Context::default();
+        spawn_settings_job(&mut app, &ctx, "test job", || {
+            SettingsJobResult::Ollama(Err("connection refused".into()))
+        });
+        assert!(app.settings_state.is_job_running());
+        for _ in 0..200 {
+            poll_settings_jobs(&mut app);
+            if !app.settings_state.is_job_running() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.settings_state.is_job_running());
+        assert!(app.settings_state.ollama_status.as_deref().unwrap().contains("connection refused"));
+        assert!(app.toast.as_ref().unwrap().1);
+    }
 
     #[test]
     fn format_model_size_mb_formats_mb_and_gb() {

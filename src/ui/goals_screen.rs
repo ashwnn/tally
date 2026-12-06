@@ -4,15 +4,19 @@ use crate::advisor::projection::project_goal;
 use crate::analytics::burn::{compute_burn, BurnWindow};
 use crate::analytics::cashflow::compute_cash_flow;
 use crate::analytics::networth::{compute_net_worth, NetWorthSummary};
+use crate::config::AppConfig;
+use crate::db::Database;
 use crate::models::{format_cents, parse_amount_cents, AssetKind, Goal, GoalAssumptions};
 use crate::ui::theme::{
-    kpi_card_grid, responsive_two_columns, section_card, section_heading, status_badge, KpiItem,
+    kpi_card_grid, responsive_two_columns, section_card, section_heading, status_badge, style_plot,
+    KpiItem,
     ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use chrono::{Datelike, Local, NaiveDate};
 use egui::{Color32, RichText, Ui};
 use egui_plot::{Corner, HLine, Legend, Line, Plot, PlotPoints};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 
 fn format_axis_dollars(val: f64) -> String {
     if !val.is_finite() {
@@ -81,9 +85,15 @@ struct GoalLeversCache {
     levers: Vec<LeverImpact>,
 }
 
+enum AdvisorMsg {
+    Advice(Result<String, String>),
+    Answer(Result<String, String>),
+}
+
 pub struct GoalsScreenState {
     ledger_cache: Option<GoalsLedgerCache>,
     levers_cache: Option<GoalLeversCache>,
+    advisor_rx: Option<Receiver<AdvisorMsg>>,
     pub loaded: bool,
     pub goal_id: i64,
     pub goal_name: String,
@@ -105,6 +115,7 @@ pub struct GoalsScreenState {
     // Q&A
     pub qa_question: String,
     pub qa_answer: Option<String>,
+    pub pending_asset_delete: Option<i64>,
 }
 
 impl Default for GoalsScreenState {
@@ -113,11 +124,13 @@ impl Default for GoalsScreenState {
         Self {
             ledger_cache: None,
             levers_cache: None,
+            advisor_rx: None,
             loaded: false,
             goal_id: 0,
             goal_name: "Financial Independence Milestone".into(),
             target_dollars: 250_000.0,
             target_year: now.year() + 5,
+            pending_asset_delete: None,
             target_month: now.month(),
             expected_return_pct: 5.0,
             inflation_pct: 2.0,
@@ -133,6 +146,56 @@ impl Default for GoalsScreenState {
             qa_question: String::new(),
             qa_answer: None,
         }
+    }
+}
+
+/// Runs an advisor/LLM call on a worker thread with its own ledger connection so the
+/// window stays responsive while the local model generates.
+fn spawn_advisor_job<F>(app: &mut FinanceApp, ctx: &egui::Context, job: F)
+where
+    F: FnOnce(&Database, &AppConfig) -> AdvisorMsg + Send + 'static,
+{
+    let (tx, rx) = mpsc::channel();
+    let config = app.config.clone();
+    let key = app.master_key.clone();
+    let bg_ctx = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("tally-bg-advisor".to_string())
+        .spawn(move || {
+            let msg = match Database::open(&config.db_path, Some(&key)) {
+                Ok(db) => job(&db, &config),
+                Err(e) => AdvisorMsg::Advice(Err(format!("failed to open database: {}", e))),
+            };
+            let _ = tx.send(msg);
+            bg_ctx.request_repaint();
+        });
+    match spawned {
+        Ok(_) => app.goals_state.advisor_rx = Some(rx),
+        Err(e) => app.set_toast(format!("Failed to start advisor thread: {}", e), true),
+    }
+}
+
+/// Collects a finished advisor job. Called every frame from any screen.
+pub(crate) fn poll_advisor_jobs(app: &mut FinanceApp) {
+    let Some(rx) = app.goals_state.advisor_rx.as_ref() else {
+        return;
+    };
+    let msg = match rx.try_recv() {
+        Ok(msg) => msg,
+        Err(TryRecvError::Empty) => return,
+        Err(TryRecvError::Disconnected) => {
+            AdvisorMsg::Advice(Err("advisor task stopped unexpectedly".into()))
+        }
+    };
+    app.goals_state.advisor_rx = None;
+    match msg {
+        AdvisorMsg::Advice(Ok(summary)) => {
+            app.set_toast(summary, false);
+            app.mark_dirty();
+        }
+        AdvisorMsg::Advice(Err(e)) => app.set_toast(format!("Advisor error: {}", e), true),
+        AdvisorMsg::Answer(Ok(answer)) => app.goals_state.qa_answer = Some(answer),
+        AdvisorMsg::Answer(Err(e)) => app.set_toast(format!("Q&A error: {}", e), true),
     }
 }
 
@@ -243,7 +306,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         format_cents(nw.current_assets_cents),
                         format_cents(nw.current_liabilities_cents)
                     )),
-                    accent: ACCENT_BLUE,
+                    accent: Some(ACCENT_BLUE),
                 },
                 KpiItem {
                     title: "Target Goal",
@@ -252,7 +315,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         "By {} ({} mo)",
                         proj.target_date, proj.months_to_target
                     )),
-                    accent: PURPLE_ACCENT,
+                    accent: Some(PURPLE_ACCENT),
                 },
                 KpiItem {
                     title: "Required Monthly PMT",
@@ -261,11 +324,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         "Current pace: {}/mo",
                         format_cents(proj.current_monthly_savings_cents)
                     )),
-                    accent: if proj.on_track {
+                    accent: Some(if proj.on_track {
                         INCOME_GREEN
                     } else {
                         WARN_AMBER
-                    },
+                    }),
                 },
                 KpiItem {
                     title: if proj.on_track {
@@ -284,11 +347,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .map(|d| d.format("%Y-%m").to_string())
                             .unwrap_or_else(|| "> 50 yrs".into())
                     )),
-                    accent: if proj.on_track {
+                    accent: Some(if proj.on_track {
                         INCOME_GREEN
                     } else {
                         SPEND_RED
-                    },
+                    }),
                 },
             ];
             kpi_card_grid(ui, &kpis, 195.0);
@@ -345,7 +408,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         })
                         .collect();
 
-                    Plot::new("nw_projection_plot")
+                    style_plot(Plot::new("nw_projection_plot"))
                         .height(240.0)
                         .allow_scroll(false)
                         .legend(Legend::default().position(Corner::LeftTop))
@@ -449,7 +512,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 ui.label("Year:");
                                 ui.add(
                                     egui::DragValue::new(&mut app.goals_state.target_year)
-                                        .range(2025..=2080),
+                                        .range(as_of.year()..=as_of.year() + 60),
                                 );
                                 ui.label("Mo:");
                                 ui.add(
@@ -571,7 +634,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                                 INCOME_GREEN
                                             },
                                         );
-                                        if ui.small_button("Remove").clicked() {
+                                        let confirming =
+                                            app.goals_state.pending_asset_delete == Some(a.id);
+                                        let lbl = if confirming { "Confirm Remove" } else { "Remove" };
+                                        if ui.small_button(lbl).clicked() {
                                             del_asset = Some(a.id);
                                         }
                                     });
@@ -613,19 +679,32 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 }
             }
             if add_snapshot_clicked {
-                if let Some(bal) = parse_amount_cents(&app.goals_state.new_asset_balance) {
-                    let name = app.goals_state.new_asset_name.trim().to_string();
-                    if !name.is_empty() {
-                        if let Ok(mid) = app.db.upsert_manual_asset(
+                let name = app.goals_state.new_asset_name.trim().to_string();
+                let balance = parse_amount_cents(&app.goals_state.new_asset_balance);
+                let contrib_raw = app.goals_state.new_asset_contrib.trim().to_string();
+                let market_raw = app.goals_state.new_asset_market.trim().to_string();
+                let contrib = parse_amount_cents(&contrib_raw);
+                let market = parse_amount_cents(&market_raw);
+                if name.is_empty() {
+                    app.set_toast("Enter a name for the asset or liability.", true);
+                } else if balance.is_none() {
+                    app.set_toast("Enter a valid balance, e.g. 12500.00", true);
+                } else if (!contrib_raw.is_empty() && contrib.is_none())
+                    || (!market_raw.is_empty() && market.is_none())
+                {
+                    app.set_toast("Contribution and market change must be valid amounts.", true);
+                } else if let Some(bal) = balance {
+                    let saved = app
+                        .db
+                        .upsert_manual_asset(
                             &name,
                             app.goals_state.new_asset_kind,
                             app.goals_state.new_asset_is_liability,
                             "CAD",
                             None,
-                        ) {
-                            let contrib = parse_amount_cents(&app.goals_state.new_asset_contrib);
-                            let market = parse_amount_cents(&app.goals_state.new_asset_market);
-                            let _ = app.db.record_balance_snapshot(
+                        )
+                        .and_then(|mid| {
+                            app.db.record_balance_snapshot(
                                 None,
                                 Some(mid),
                                 as_of,
@@ -633,20 +712,33 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 "manual",
                                 contrib,
                                 market,
-                            );
+                            )
+                        });
+                    match saved {
+                        Ok(_) => {
                             app.goals_state.new_asset_name.clear();
                             app.goals_state.new_asset_balance.clear();
                             app.goals_state.new_asset_contrib.clear();
                             app.goals_state.new_asset_market.clear();
                             app.set_toast(format!("Recorded balance for {}", name), false);
-                            app.mark_dirty();
                         }
+                        Err(e) => app.set_toast(format!("Could not record balance: {}", e), true),
                     }
+                    app.mark_dirty();
                 }
             }
             if let Some(id) = del_asset {
-                let _ = app.db.delete_manual_asset(id);
-                app.mark_dirty();
+                if app.goals_state.pending_asset_delete == Some(id) {
+                    app.goals_state.pending_asset_delete = None;
+                    match app.db.delete_manual_asset(id) {
+                        Ok(()) => app.set_toast("Removed manual asset and its balance history", false),
+                        Err(e) => app.set_toast(format!("Could not remove asset: {}", e), true),
+                    }
+                    app.mark_dirty();
+                } else {
+                    app.goals_state.pending_asset_delete = Some(id);
+                    app.set_toast("Click \"Confirm Remove\" to delete this asset and its balance history.", false);
+                }
             }
 
             ui.add_space(12.0);
@@ -718,33 +810,45 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut app.goals_state.use_ollama_advisor, "Use Local LLM");
-                        if ui.button("Regenerate Advice").clicked() {
-                            let goal_to_use = if app.goals_state.goal_id == 0 {
-                                let id = app.db.upsert_goal(&active_goal).unwrap_or(0);
-                                app.goals_state.goal_id = id;
-                                Goal {
-                                    id,
-                                    ..active_goal.clone()
-                                }
+                        let advisor_busy = app.goals_state.advisor_rx.is_some();
+                        if ui
+                            .add_enabled(!advisor_busy, egui::Button::new("Regenerate Advice"))
+                            .clicked()
+                        {
+                            let goal_id = if app.goals_state.goal_id == 0 {
+                                app.db.upsert_goal(&active_goal)
                             } else {
-                                active_goal.clone()
+                                Ok(app.goals_state.goal_id)
                             };
-                            match generate_recommendations(
-                                &app.db,
-                                &app.config,
-                                &goal_to_use,
-                                as_of,
-                                app.goals_state.use_ollama_advisor,
-                            ) {
-                                Ok(rec) => app.set_toast(
-                                    format!(
-                                        "Generated advice ({}, status: {})",
-                                        rec.model, rec.status
-                                    ),
-                                    false,
-                                ),
-                                Err(e) => app.set_toast(format!("Advisor error: {}", e), true),
+                            match goal_id {
+                                Ok(id) => {
+                                    app.goals_state.goal_id = id;
+                                    let goal = Goal {
+                                        id,
+                                        ..active_goal.clone()
+                                    };
+                                    let use_llm = app.goals_state.use_ollama_advisor;
+                                    spawn_advisor_job(app, ui.ctx(), move |db, config| {
+                                        AdvisorMsg::Advice(
+                                            generate_recommendations(
+                                                db, config, &goal, as_of, use_llm,
+                                            )
+                                            .map(|rec| {
+                                                format!(
+                                                    "Generated advice ({}, status: {})",
+                                                    rec.model, rec.status
+                                                )
+                                            })
+                                            .map_err(|e| e.to_string()),
+                                        )
+                                    });
+                                }
+                                Err(e) => app.set_toast(format!("Save goal error: {}", e), true),
                             }
+                        }
+                        if advisor_busy {
+                            ui.spinner();
+                            ui.label(RichText::new("Working locally…").color(subtle_col));
                         }
                     });
 
@@ -814,18 +918,21 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 )
                                 .desired_width(qa_w),
                         );
-                        if ui.button("Ask").clicked()
-                            && !app.goals_state.qa_question.trim().is_empty()
-                        {
-                            match answer_freeform_question(
-                                &app.db,
-                                &app.config,
-                                &app.goals_state.qa_question,
-                                app.goals_state.use_ollama_advisor,
-                            ) {
-                                Ok(ans) => app.goals_state.qa_answer = Some(ans),
-                                Err(e) => app.set_toast(format!("Q&A error: {}", e), true),
-                            }
+                        let advisor_busy = app.goals_state.advisor_rx.is_some();
+                        let can_ask =
+                            !advisor_busy && !app.goals_state.qa_question.trim().is_empty();
+                        if ui.add_enabled(can_ask, egui::Button::new("Ask")).clicked() {
+                            let question = app.goals_state.qa_question.trim().to_string();
+                            let use_llm = app.goals_state.use_ollama_advisor;
+                            spawn_advisor_job(app, ui.ctx(), move |db, config| {
+                                AdvisorMsg::Answer(
+                                    answer_freeform_question(db, config, &question, use_llm)
+                                        .map_err(|e| e.to_string()),
+                                )
+                            });
+                        }
+                        if advisor_busy {
+                            ui.spinner();
                         }
                     });
                     if let Some(ref ans) = app.goals_state.qa_answer {

@@ -324,7 +324,7 @@ pub fn filter_review_groups(
     hide_unidentified: bool,
     reason_filter: ReviewReasonFilter,
 ) -> Vec<ReviewGroup> {
-    let query = search.trim().to_ascii_lowercase();
+    let query = search.trim().to_lowercase();
     groups
         .into_iter()
         .filter(|g| {
@@ -345,17 +345,17 @@ pub fn filter_review_groups(
                 }
             }
             if !query.is_empty() {
-                let matches_label = g.merchant_label.to_ascii_lowercase().contains(&query);
-                let matches_reason = g.reason.to_ascii_lowercase().contains(&query);
+                let matches_label = g.merchant_label.to_lowercase().contains(&query);
+                let matches_reason = g.reason.to_lowercase().contains(&query);
                 let matches_item = g.items.iter().any(|item| {
                     item.txn
                         .raw_description
-                        .to_ascii_lowercase()
+                        .to_lowercase()
                         .contains(&query)
                         || item
                             .txn
                             .clean_description
-                            .to_ascii_lowercase()
+                            .to_lowercase()
                             .contains(&query)
                 });
                 if !(matches_label || matches_reason || matches_item) {
@@ -402,11 +402,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             title: "Awaiting Review",
             value: format!("{} txns", total_review_txns),
             subtitle: Some(format!("across {} groups", total_group_count)),
-            accent: if total_review_txns == 0 {
+            accent: Some(if total_review_txns == 0 {
                 INCOME_GREEN
             } else {
                 WARN_AMBER
-            },
+            }),
         },
         KpiItem {
             title: "Identified Priority Groups",
@@ -416,13 +416,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             } else {
                 "No identified groups left".to_string()
             }),
-            accent: ACCENT_BLUE,
+            accent: Some(ACCENT_BLUE),
         },
         KpiItem {
             title: "Learned Examples",
             value: format!("{}", learning_examples_count),
             subtitle: Some("Teaches local AI & micro-model".to_string()),
-            accent: PURPLE_ACCENT,
+            accent: Some(PURPLE_ACCENT),
         },
     ];
     let dark = ui.visuals().dark_mode;
@@ -858,27 +858,37 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 if let Some(mid) = merchant_id {
                     match app.db.apply_merchant_category_to_all(mid, cat_id, true) {
                         Ok(mut n) => {
+                            let mut first_err: Option<String> = None;
                             for tid in &unlinked_txn_ids {
-                                if app
-                                    .db
-                                    .record_user_classification(
-                                        *tid,
-                                        Some(cat_id),
-                                        "review_correction",
-                                    )
-                                    .is_ok()
-                                {
-                                    n += 1;
+                                match app.db.record_user_classification(
+                                    *tid,
+                                    Some(cat_id),
+                                    "review_correction",
+                                ) {
+                                    Ok(()) => n += 1,
+                                    Err(e) => {
+                                        first_err.get_or_insert_with(|| e.to_string());
+                                    }
                                 }
                             }
-                            app.review_selected_cats.remove(&merchant_label);
-                            app.set_toast(
-                                format!(
-                                    "Applied '{}' to {} transaction(s), saved merchant rule, and taught local AI",
-                                    cat_name, n
-                                ),
-                                false,
-                            );
+                            if let Some(err) = first_err {
+                                app.set_toast(
+                                    format!(
+                                        "Applied '{}' to {} transaction(s); some could not be updated: {}",
+                                        cat_name, n, err
+                                    ),
+                                    true,
+                                );
+                            } else {
+                                app.review_selected_cats.remove(&merchant_label);
+                                app.set_toast(
+                                    format!(
+                                        "Applied '{}' to {} transaction(s), saved merchant rule, and taught local AI",
+                                        cat_name, n
+                                    ),
+                                    false,
+                                );
+                            }
                             app.mark_dirty();
                         }
                         Err(e) => app.set_toast(format!("Failed to apply rule: {}", e), true),

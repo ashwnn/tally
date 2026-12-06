@@ -1,7 +1,8 @@
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
-pub const INCOME_GREEN: Color32 = Color32::from_rgb(46, 204, 113);
-pub const SPEND_RED: Color32 = Color32::from_rgb(235, 87, 87);
+// Slightly desaturated for comfortable dark-mode readability.
+pub const INCOME_GREEN: Color32 = Color32::from_rgb(70, 190, 122);
+pub const SPEND_RED: Color32 = Color32::from_rgb(224, 99, 99);
 pub const ACCENT_BLUE: Color32 = Color32::from_rgb(79, 156, 249);
 pub const WARN_AMBER: Color32 = Color32::from_rgb(242, 184, 75);
 pub const PURPLE_ACCENT: Color32 = Color32::from_rgb(166, 128, 255);
@@ -27,12 +28,13 @@ pub struct KpiItem<'a> {
     pub title: &'a str,
     pub value: String,
     pub subtitle: Option<String>,
-    pub accent: Color32,
+    /// Accent for the value; `None` renders it in the normal text colour.
+    pub accent: Option<Color32>,
 }
 
 fn card_fill(dark_mode: bool) -> Color32 {
     if dark_mode {
-        Color32::from_rgb(25, 30, 41)
+        Color32::from_rgb(27, 32, 44)
     } else {
         Color32::from_rgb(255, 255, 255)
     }
@@ -40,9 +42,9 @@ fn card_fill(dark_mode: bool) -> Color32 {
 
 fn card_border(dark_mode: bool) -> Color32 {
     if dark_mode {
-        Color32::from_rgb(44, 52, 68)
+        Color32::from_rgb(39, 46, 61)
     } else {
-        Color32::from_rgb(214, 222, 233)
+        Color32::from_rgb(218, 225, 236)
     }
 }
 
@@ -93,10 +95,10 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         visuals.selection.bg_fill = Color32::from_rgb(44, 92, 164);
         visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
         visuals.widgets.noninteractive.bg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(44, 52, 68));
+            Stroke::new(1.0_f32, Color32::from_rgb(39, 46, 61));
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 36, 48);
         visuals.widgets.inactive.bg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(76, 88, 112));
+            Stroke::new(1.0_f32, Color32::from_rgb(66, 77, 100));
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(41, 50, 66);
         visuals.widgets.active.bg_fill = Color32::from_rgb(52, 65, 88);
     } else {
@@ -123,11 +125,18 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
 
     ctx.style_mut(|style| {
         style.visuals = visuals;
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(10.0, 5.0);
-        style.spacing.window_margin = egui::Margin::same(14);
-        style.spacing.interact_size.y = 24.0;
+        style.spacing.item_spacing = egui::vec2(12.0, 9.0);
+        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        style.spacing.window_margin = egui::Margin::same(16);
+        style.spacing.interact_size.y = 26.0;
     });
+}
+
+/// Shared chart styling: sparse, low-contrast gridlines (x grid off, coarse y grid).
+/// Apply as `style_plot(Plot::new("id"))` before other `Plot` builder calls.
+pub fn style_plot(plot: egui_plot::Plot) -> egui_plot::Plot {
+    plot.show_grid(egui::Vec2b::new(false, true))
+        .grid_spacing(egui::Rangef::new(90.0, 220.0))
 }
 
 pub fn kpi_card(ui: &mut Ui, title: &str, value: &str, subtitle: Option<&str>, accent: Color32) {
@@ -144,9 +153,9 @@ pub fn kpi_card(ui: &mut Ui, title: &str, value: &str, subtitle: Option<&str>, a
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_min_size(Vec2::new(165.0, 68.0));
-            ui.label(RichText::new(title).size(11.5).color(sub_col));
+            ui.label(RichText::new(title).size(11.0).color(sub_col));
             ui.add_space(2.0);
-            ui.label(RichText::new(value).size(20.0).strong().color(accent_col));
+            ui.label(RichText::new(value).size(21.0).strong().color(accent_col));
             if let Some(sub) = subtitle {
                 ui.add_space(2.0);
                 ui.label(RichText::new(sub).size(11.0).color(sub_col));
@@ -208,7 +217,10 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for item in chunk {
-                let accent_col = semantic_color(item.accent, dark);
+                let accent_col = item
+                    .accent
+                    .map(|c| semantic_color(c, dark))
+                    .unwrap_or_else(|| ui.visuals().text_color());
                 egui::Frame::new()
                     .fill(bg)
                     .stroke(Stroke::new(stroke_w, border))
@@ -221,14 +233,14 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(item.title).size(11.5).color(sub_col),
+                                    RichText::new(item.title).size(11.0).color(sub_col),
                                 )
                                 .truncate(),
                             );
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(&item.value)
-                                        .size(20.0)
+                                        .size(21.0)
                                         .strong()
                                         .color(accent_col),
                                 )
@@ -303,7 +315,20 @@ pub fn section_card(
     let bg = card_fill(dark);
     let border = card_border(dark);
     let sub_col = subtle_text_color(dark);
-    let avail_w = ui.available_width();
+    // If an earlier sibling overflowed its bounds, egui unions that overflow into
+    // this ui's max_rect and available_width() becomes inflated (e.g. ~3000px on a
+    // 1920px screen). Bound the card against the clip rect instead (right bound is
+    // the CentralPanel 20px margin) so card width and contents stay correct.
+    let card_right = ui
+        .max_rect()
+        .right()
+        .min(ui.clip_rect().right() - 20.0)
+        .max(ui.cursor().min.x);
+    let outer = egui::Rect::from_min_max(
+        ui.cursor().min,
+        egui::Pos2::new(card_right, f32::INFINITY),
+    );
+    let avail_w = (card_right - ui.cursor().min.x).max(0.0);
     let margin_x: i8 = 16;
     let margin_y: i8 = 12;
     let stroke_w = 1.0_f32;
@@ -312,20 +337,22 @@ pub fn section_card(
         .floor()
         .max(0.0);
 
-    egui::Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(stroke_w, border))
-        .corner_radius(8.0)
-        .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
-        .show(ui, |ui| {
-            ui.set_min_width(inner_w);
-            ui.label(RichText::new(title).size(15.0).strong());
-            if let Some(sub) = subtitle {
-                ui.label(RichText::new(sub).size(12.0).color(sub_col));
-            }
-            ui.add_space(6.0);
-            add_contents(ui);
-        });
+    ui.scope_builder(egui::UiBuilder::new().max_rect(outer), |ui| {
+        egui::Frame::new()
+            .fill(bg)
+            .stroke(Stroke::new(stroke_w, border))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
+            .show(ui, |ui| {
+                ui.set_width(inner_w);
+                ui.label(RichText::new(title).size(15.5).strong());
+                if let Some(sub) = subtitle {
+                    ui.label(RichText::new(sub).size(12.0).color(sub_col));
+                }
+                ui.add_space(8.0);
+                add_contents(ui);
+            });
+    });
 }
 
 /// Draws a smooth rounded horizontal proportion/progress bar using the painter.
@@ -447,10 +474,10 @@ mod tests {
         for dark in [true, false] {
             apply_theme(&ctx, dark);
             let style = ctx.style();
-            assert_eq!(style.spacing.item_spacing, egui::vec2(10.0, 8.0));
-            assert_eq!(style.spacing.button_padding, egui::vec2(10.0, 5.0));
-            assert_eq!(style.spacing.window_margin, egui::Margin::same(14));
-            assert_eq!(style.spacing.interact_size.y, 24.0);
+            assert_eq!(style.spacing.item_spacing, egui::vec2(12.0, 9.0));
+            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0));
+            assert_eq!(style.spacing.window_margin, egui::Margin::same(16));
+            assert_eq!(style.spacing.interact_size.y, 26.0);
             assert!(style.visuals.widgets.inactive.bg_stroke.width >= 1.0);
             if !dark {
                 assert_eq!(style.visuals.extreme_bg_color, Color32::from_rgb(246, 248, 252));
@@ -471,13 +498,13 @@ mod tests {
                                 title: "Total Spend",
                                 value: "$1,234.56".into(),
                                 subtitle: Some("+5% vs prev".into()),
-                                accent: SPEND_RED,
+                                accent: Some(SPEND_RED),
                             },
                             KpiItem {
                                 title: "Saved",
                                 value: "$2,500.00".into(),
                                 subtitle: None,
-                                accent: INCOME_GREEN,
+                                accent: Some(INCOME_GREEN),
                             },
                         ];
                         kpi_card_grid(ui, &items, 180.0);

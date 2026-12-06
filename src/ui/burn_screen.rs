@@ -2,8 +2,8 @@ use crate::analytics::burn::{compute_burn, BurnReport, BurnWindow};
 use crate::analytics::cashflow::{compute_cash_flow, CashFlowSummary};
 use crate::models::format_cents;
 use crate::ui::theme::{
-    kpi_card_grid, section_card, section_heading, KpiItem, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT,
-    PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    kpi_card_grid, section_card, section_heading, style_plot, KpiItem, ACCENT_BLUE, INCOME_GREEN,
+    MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Ui};
@@ -56,6 +56,24 @@ struct BurnCache {
     window: BurnWindow,
     burn: BurnReport,
     cash_flow: CashFlowSummary,
+    latest_txn_date: Option<chrono::NaiveDate>,
+}
+
+/// A "YYYY-MM" month is partial when it is the latest month in the series and the
+/// latest transaction date falls before that month's last day.
+fn partial_month_label(month: &str, is_last: bool, latest_txn_date: Option<chrono::NaiveDate>) -> String {
+    let partial = is_last
+        && latest_txn_date.is_some_and(|d| {
+            chrono::NaiveDate::parse_from_str(&format!("{}-01", month), "%Y-%m-%d")
+                .ok()
+                .and_then(|first| first.checked_add_months(chrono::Months::new(1)))
+                .is_some_and(|next| d < next - chrono::Duration::days(1))
+        });
+    if partial {
+        format!("{} (partial)", month)
+    } else {
+        month.to_string()
+    }
 }
 
 pub struct BurnScreenState {
@@ -80,7 +98,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     section_heading(
         ui,
         "Burn Rate & Cash Flow",
-        "Compare Gross, Essential, and Trimmed burn over any window from 3 months to 5 years, alongside monthly cash flow, savings rate, and runway.",
+        "See what you typically spend each month, how much of it is essentials, and how income compares — across any window from 3 months to 5 years.",
     );
 
     egui::ScrollArea::vertical()
@@ -167,23 +185,31 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         return;
                     }
                 };
-                let cash_flow = compute_cash_flow(&app.db, burn.essential_monthly_cents)
-                    .unwrap_or_else(|_| CashFlowSummary {
-                        monthly: Vec::new(),
-                        trailing_12m_income_cents: 0,
-                        trailing_12m_spending_cents: 0,
-                        trailing_12m_saved_cents: 0,
-                        trailing_12m_avg_monthly_savings_cents: 0,
-                        trailing_12m_savings_rate_pct: None,
-                        liquid_assets_cents: 0,
-                        runway_months: None,
-                    });
+                let cash_flow = match compute_cash_flow(&app.db, burn.essential_monthly_cents) {
+                    Ok(cf) => cf,
+                    Err(e) => {
+                        ui.label(
+                            RichText::new(format!("Cash flow analytics error: {}", e))
+                                .color(SPEND_RED),
+                        );
+                        return;
+                    }
+                };
 
+                let latest_txn_date = app
+                    .db
+                    .conn()
+                    .query_row("SELECT MAX(txn_date) FROM transactions", [], |r| {
+                        r.get::<_, Option<chrono::NaiveDate>>(0)
+                    })
+                    .ok()
+                    .flatten();
                 app.burn_state.cache = Some(BurnCache {
                     revision: app.db_revision,
                     window,
                     burn,
                     cash_flow,
+                    latest_txn_date,
                 });
             }
             let Some(cache) = app.burn_state.cache.as_ref() else {
@@ -201,25 +227,25 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 .unwrap_or_else(|| format!("{}-month avg", burn.window_months));
             let kpis = vec![
                 KpiItem {
-                    title: "Gross Monthly Burn",
+                    title: "Average monthly spending",
                     value: format_cents(burn.gross_monthly_cents),
                     subtitle: Some(yoy_sub),
-                    accent: SPEND_RED,
+                    accent: None,
                 },
                 KpiItem {
-                    title: "Essential Burn",
+                    title: "Essentials per month",
                     value: format_cents(burn.essential_monthly_cents),
                     subtitle: Some("Needs only (housing, food, transit)".into()),
-                    accent: WARN_AMBER,
+                    accent: None,
                 },
                 KpiItem {
-                    title: "Trimmed Burn (Median / Mean)",
+                    title: "Typical month (excl. big one-offs)",
                     value: format_cents(burn.trimmed_median_monthly_cents),
                     subtitle: Some(format!(
-                        "Outlier-trimmed mean: {}",
+                        "Mean excluding one-offs: {}",
                         format_cents(burn.trimmed_mean_monthly_cents)
                     )),
-                    accent: ACCENT_BLUE,
+                    accent: None,
                 },
                 KpiItem {
                     title: "Trailing 12M Savings Rate",
@@ -231,7 +257,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         "Saved: {}/mo",
                         format_cents(cf.trailing_12m_avg_monthly_savings_cents)
                     )),
-                    accent: INCOME_GREEN,
+                    accent: Some(INCOME_GREEN),
                 },
                 KpiItem {
                     title: "Runway",
@@ -239,8 +265,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         .runway_months
                         .map(|m| format!("{:.1} mo", m))
                         .unwrap_or_else(|| "—".into()),
-                    subtitle: Some(format!("Liquid: {}", format_cents(cf.liquid_assets_cents))),
-                    accent: PURPLE_ACCENT,
+                    subtitle: Some(format!(
+                        "Liquid savings {} ÷ essential spending",
+                        format_cents(cf.liquid_assets_cents)
+                    )),
+                    accent: Some(PURPLE_ACCENT),
                 },
             ];
             kpi_card_grid(ui, &kpis, 185.0);
@@ -252,7 +281,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             section_card(
                 ui,
                 "Monthly Burn & 3-Month Rolling Trend",
-                Some("Gross, essential, outlier-trimmed, and 3-month rolling average burn."),
+                Some("Monthly spending, essentials, the typical month, and a 3-month rolling average."),
                 |ui| {
                     if burn.monthly_series.is_empty() {
                         ui.label(
@@ -260,8 +289,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 .color(subtle_col),
                         );
                     } else {
-                        let months: Vec<String> =
-                            burn.monthly_series.iter().map(|p| p.month.clone()).collect();
+                        let months: Vec<String> = burn
+                            .monthly_series
+                            .iter()
+                            .enumerate()
+                            .map(|(i, p)| {
+                                partial_month_label(
+                                    &p.month,
+                                    i + 1 == burn.monthly_series.len(),
+                                    cache.latest_txn_date,
+                                )
+                            })
+                            .collect();
                         let gross_pts: PlotPoints = burn
                             .monthly_series
                             .iter()
@@ -287,7 +326,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .map(|(i, p)| [i as f64, p.rolling_3m_gross_cents as f64 / 100.0])
                             .collect();
 
-                        Plot::new("burn_trend_plot")
+                        style_plot(Plot::new("burn_trend_plot"))
                             .height(230.0)
                             .allow_scroll(false)
                             .legend(Legend::default().position(Corner::LeftTop))
@@ -306,7 +345,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .show(ui, |plot_ui| {
                                 plot_ui.line(
                                     Line::new(gross_pts)
-                                        .name("Gross Burn")
+                                        .name("Monthly spending")
                                         .color(SPEND_RED)
                                         .width(2.0_f32),
                                 );
@@ -318,13 +357,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 );
                                 plot_ui.line(
                                     Line::new(trimmed_pts)
-                                        .name("Trimmed Burn")
+                                        .name("Typical month")
                                         .color(ACCENT_BLUE)
                                         .width(1.8_f32),
                                 );
                                 plot_ui.line(
                                     Line::new(essential_pts)
-                                        .name("Essential Burn")
+                                        .name("Essentials")
                                         .color(WARN_AMBER)
                                         .width(1.8_f32),
                                 );
@@ -346,8 +385,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             RichText::new("No monthly cash flow data yet.").color(subtle_col),
                         );
                     } else {
-                        let cf_months: Vec<String> =
-                            cf.monthly.iter().map(|m| m.month.clone()).collect();
+                        let cf_months: Vec<String> = cf
+                            .monthly
+                            .iter()
+                            .enumerate()
+                            .map(|(i, m)| {
+                                partial_month_label(
+                                    &m.month,
+                                    i + 1 == cf.monthly.len(),
+                                    cache.latest_txn_date,
+                                )
+                            })
+                            .collect();
                         let inc_bars: Vec<Bar> = cf
                             .monthly
                             .iter()
@@ -373,7 +422,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             })
                             .collect();
 
-                        Plot::new("cashflow_bars_plot")
+                        style_plot(Plot::new("cashflow_bars_plot"))
                             .height(220.0)
                             .allow_scroll(false)
                             .legend(Legend::default().position(Corner::LeftTop))
@@ -416,16 +465,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                         ui.strong("Saved");
                                         ui.strong("Savings Rate");
                                         ui.end_row();
-                                        for m in cf.monthly.iter().rev().take(24) {
-                                            ui.label(&m.month);
+                                        let n_months = cf.monthly.len();
+                                        for (i, m) in cf.monthly.iter().enumerate().rev().take(24) {
+                                            ui.label(partial_month_label(
+                                                &m.month,
+                                                i + 1 == n_months,
+                                                cache.latest_txn_date,
+                                            ));
                                             ui.label(
                                                 RichText::new(format_cents(m.income_cents))
                                                     .color(INCOME_GREEN),
                                             );
-                                            ui.label(
-                                                RichText::new(format_cents(m.spending_cents))
-                                                    .color(SPEND_RED),
-                                            );
+                                            ui.label(format_cents(m.spending_cents));
                                             let sc = if m.saved_cents >= 0 {
                                                 ACCENT_BLUE
                                             } else {
