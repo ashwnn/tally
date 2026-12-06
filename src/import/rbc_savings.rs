@@ -65,7 +65,7 @@ pub(crate) fn score_rbc_deposit(text: &str, target: AccountType) -> f32 {
     }
 
     let has_table_markers =
-        lower.contains("withdrawals") && lower.contains("deposits") && lower.contains("balance");
+        has_deposit_columns(&lower) && lower.contains("balance");
 
     // Inspect page 1 header/top lines before transaction list so transfer descriptions
     // mentioning another account type don't skew classification.
@@ -73,7 +73,7 @@ pub(crate) fn score_rbc_deposit(text: &str, target: AccountType) -> f32 {
         .lines()
         .take_while(|l| {
             let low = l.to_ascii_lowercase();
-            !(low.contains("withdrawals") && low.contains("deposits"))
+            !has_deposit_columns(&low)
         })
         .take(12)
         .collect::<Vec<_>>()
@@ -134,6 +134,11 @@ pub(crate) fn score_rbc_deposit(text: &str, target: AccountType) -> f32 {
         }
         _ => 0.0,
     }
+}
+
+fn has_deposit_columns(lower: &str) -> bool {
+    (lower.contains("withdrawals") || lower.contains("debits"))
+        && (lower.contains("deposits") || lower.contains("credits"))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,10 +219,6 @@ pub(crate) fn parse_rbc_deposit_statement(
     let mut current_date: Option<NaiveDate> = None;
 
     for page_rows in &pages_rows {
-        // Flush any pending transaction before starting a new page header
-        if let Some(p) = pending.take() {
-            finalize_pending(p, &mut transactions, &mut warnings);
-        }
         let mut in_table = false;
 
         for (row_idx, row) in page_rows.iter().enumerate() {
@@ -230,7 +231,7 @@ pub(crate) fn parse_rbc_deposit_statement(
                 continue;
             }
 
-            if is_deposit_footer_or_boilerplate(&lower)
+            if is_deposit_footer_or_boilerplate(row, &lower)
                 || is_page_counter(&lower)
             {
                 if lower.contains("closing balance") {
@@ -599,7 +600,11 @@ fn span_center_x(span: &PositionedSpan) -> f32 {
 
 fn detect_deposit_header_row(row: &PdfRow) -> Option<DepositColumns> {
     let lower = row.text().to_ascii_lowercase();
-    if !(lower.contains("withdraw") && lower.contains("deposit") && lower.contains("balance")) {
+    if !((lower.contains("withdraw") || lower.contains("debit"))
+        && (lower.contains("deposit") || lower.contains("credit"))
+        && lower.contains("balance"))
+        || row.spans.iter().any(|span| parse_pdf_money_cents(&span.text).is_some())
+    {
         return None;
     }
 
@@ -614,11 +619,11 @@ fn detect_deposit_header_row(row: &PdfRow) -> Option<DepositColumns> {
             cols.date_x = span.x;
         } else if s_low.contains("description") || s_low.contains("details") {
             cols.desc_x = span.x;
-        } else if s_low.contains("withdraw") {
+        } else if s_low.contains("withdraw") || s_low.contains("debit") {
             cols.withdraw_center = span_center_x(span);
             cols.numeric_x_min = (span.x - 28.0).max(cols.desc_x + 40.0);
             found_w = true;
-        } else if s_low.contains("deposit") {
+        } else if s_low.contains("deposit") || s_low.contains("credit") {
             cols.deposit_center = span_center_x(span);
             found_d = true;
         } else if s_low.contains("balance") {
@@ -656,7 +661,7 @@ fn is_page_counter(text: &str) -> bool {
     })
 }
 
-fn is_deposit_footer_or_boilerplate(lower: &str) -> bool {
+fn is_deposit_footer_or_boilerplate(row: &PdfRow, lower: &str) -> bool {
     let trimmed = lower.trim();
     if trimmed.is_empty()
         || trimmed
@@ -665,18 +670,32 @@ fn is_deposit_footer_or_boilerplate(lower: &str) -> bool {
     {
         return true;
     }
-    lower.contains("total deposits")
+    // Page counters and running totals are never transactions even when they carry
+    // a money value.
+    if lower.starts_with("page ")
+        || (lower.contains("page ") && lower.contains(" of "))
+        || lower.contains("total deposits")
         || lower.contains("total withdrawals")
         || lower.contains("balance forward")
         || lower.contains("balance carried forward")
-        || lower.contains("continued on next page")
+    {
+        return true;
+    }
+    // A real transaction row can legitimately mention phrases like "Account fees";
+    // the remaining boilerplate phrases only apply when the row carries no money.
+    if row
+        .spans
+        .iter()
+        .any(|s| parse_pdf_money_cents(&s.text).is_some())
+    {
+        return false;
+    }
+    lower.contains("continued on next page")
         || lower.contains("continued from previous page")
         || lower.contains("important information")
         || lower.contains("please check this statement")
         || lower.contains("account fees")
         || lower.contains("summary of your account")
-        || lower.starts_with("page ")
-        || (lower.contains("page ") && lower.contains(" of "))
 }
 
 #[cfg(test)]
@@ -733,6 +752,45 @@ mod tests {
     }
 
     #[test]
+    fn transaction_wrapped_across_a_page_break_keeps_its_amount() {
+        let header = |y: f32| {
+            vec![
+                (50.0, y, "Date"),
+                (110.0, y, "Description"),
+                (350.0, y, "Withdrawals ($)"),
+                (430.0, y, "Deposits ($)"),
+                (505.0, y, "Balance ($)"),
+            ]
+        };
+        let mut page1 = vec![
+            (50.0, 740.0, "RBC Royal Bank"),
+            (50.0, 722.0, "Your RBC High Interest eSavings Statement"),
+            (50.0, 704.0, "Account number: 01234-5678901"),
+            (50.0, 688.0, "From May 1, 2024 to May 31, 2024"),
+            (50.0, 665.0, "Your opening balance on May 1, 2024"),
+            (490.0, 665.0, "$500.00"),
+            (50.0, 648.0, "Your closing balance on May 31, 2024"),
+            (490.0, 648.0, "$450.00"),
+        ];
+        page1.extend(header(610.0));
+        page1.extend([(50.0, 100.0, "28 May"), (110.0, 100.0, "Online Transfer to Chequing")]);
+        let mut page2 = vec![(50.0, 760.0, "Page 2 of 2")];
+        page2.extend(header(720.0));
+        page2.extend([
+            (120.0, 700.0, "Ref 12345"),
+            (360.0, 700.0, "50.00"),
+            (505.0, 700.0, "450.00"),
+        ]);
+        let input = ParserInput::from_bytes("savings.pdf", build_test_pdf(vec![page1, page2]));
+        let res = RbcSavingsParser.parse(&input).unwrap();
+        assert_eq!(res.transactions.len(), 1, "{:?}", res.warnings);
+        assert_eq!(res.transactions[0].amount_cents, -5_000);
+        assert_eq!(res.transactions[0].txn_date, NaiveDate::from_ymd_opt(2024, 5, 28).unwrap());
+        assert_eq!(res.transactions[0].raw_description, "Online Transfer to Chequing Ref 12345");
+        assert!(res.reconciled);
+    }
+
+    #[test]
     fn detects_and_reconciles_rbc_savings_pdf() {
         let pdf = make_rbc_savings_pdf();
         let parser = RbcSavingsParser;
@@ -762,5 +820,43 @@ mod tests {
             .transactions
             .iter()
             .any(|t| t.raw_description.contains("PRINTER_CODE")));
+    }
+
+    #[test]
+    fn transaction_described_as_account_fees_is_not_dropped_as_boilerplate() {
+        let pdf = build_test_pdf(vec![vec![
+            (50.0, 740.0, "RBC Royal Bank"),
+            (50.0, 722.0, "Your RBC High Interest eSavings Statement"),
+            (50.0, 704.0, "Account number: 01234-5678901"),
+            (50.0, 688.0, "From Sep 22, 2020 to Oct 5, 2020"),
+            (50.0, 665.0, "Your opening balance on Sep 22, 2020"),
+            (490.0, 665.0, "$1,000.00"),
+            (50.0, 616.0, "Your closing balance on Oct 5, 2020"),
+            (490.0, 616.0, "$995.00"),
+            (50.0, 580.0, "Date"),
+            (110.0, 580.0, "Description"),
+            (350.0, 580.0, "Withdrawals ($)"),
+            (430.0, 580.0, "Deposits ($)"),
+            (505.0, 580.0, "Balance ($)"),
+            (50.0, 560.0, "22 Sep"),
+            (110.0, 560.0, "Opening Balance"),
+            (505.0, 560.0, "1,000.00"),
+            // Real charge whose description contains "Account fees"
+            (50.0, 540.0, "30 Sep"),
+            (110.0, 540.0, "Account fees"),
+            (360.0, 540.0, "5.00"),
+            (505.0, 540.0, "995.00"),
+            // Genuine boilerplate mention with no money value is still skipped
+            (50.0, 520.0, "Account fees for the period are shown above"),
+            (50.0, 500.0, "05 Oct"),
+            (110.0, 500.0, "Closing Balance"),
+            (505.0, 500.0, "995.00"),
+        ]]);
+        let input = ParserInput::from_bytes("rbc_savings_fees.pdf", pdf);
+        let res = RbcSavingsParser.parse(&input).unwrap();
+        assert_eq!(res.transactions.len(), 1, "{:?}", res.warnings);
+        assert_eq!(res.transactions[0].amount_cents, -500);
+        assert_eq!(res.transactions[0].raw_description, "Account fees");
+        assert!(res.reconciled);
     }
 }

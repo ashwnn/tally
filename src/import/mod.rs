@@ -323,7 +323,7 @@ pub(crate) fn parse_pdf_money_cents(raw: &str) -> Option<i64> {
     if !PDF_MONEY_RE.is_match(trimmed) {
         return None;
     }
-    parse_amount_cents(trimmed)
+    parse_amount_cents(&trimmed.to_ascii_uppercase())
 }
 
 /// Extract statement `(period_start, period_end)` from text like:
@@ -334,8 +334,12 @@ pub(crate) fn parse_pdf_money_cents(raw: &str) -> Option<i64> {
 pub(crate) fn parse_statement_period(text: &str) -> Option<(NaiveDate, NaiveDate)> {
     for caps in PERIOD_RANGE_RE.captures_iter(text) {
         if let (Some(s3), Some(e3)) = (caps.name("s3"), caps.name("e3")) {
-            let start = NaiveDate::parse_from_str(s3.as_str(), "%Y-%m-%d").ok()?;
-            let end = NaiveDate::parse_from_str(e3.as_str(), "%Y-%m-%d").ok()?;
+            let (Ok(start), Ok(end)) = (
+                NaiveDate::parse_from_str(s3.as_str(), "%Y-%m-%d"),
+                NaiveDate::parse_from_str(e3.as_str(), "%Y-%m-%d"),
+            ) else {
+                continue;
+            };
             if start <= end {
                 return Some((start, end));
             }
@@ -351,11 +355,18 @@ pub(crate) fn parse_statement_period(text: &str) -> Option<(NaiveDate, NaiveDate
                 parse_month_abbrev(sm.as_str()),
                 parse_month_abbrev(em.as_str()),
             ) {
-                let s_day: u32 = sd.as_str().parse().ok()?;
-                let e_day: u32 = ed.as_str().parse().ok()?;
-                let e_year: i32 = ey.as_str().parse().ok()?;
+                let (Ok(s_day), Ok(e_day), Ok(e_year)) = (
+                    sd.as_str().parse::<u32>(),
+                    ed.as_str().parse::<u32>(),
+                    ey.as_str().parse::<i32>(),
+                ) else {
+                    continue;
+                };
                 let s_year: i32 = if let Some(sy) = caps.name("s_year") {
-                    sy.as_str().parse().ok()?
+                    let Ok(y) = sy.as_str().parse::<i32>() else {
+                        continue;
+                    };
+                    y
                 } else if s_month > e_month {
                     e_year - 1
                 } else {
@@ -382,11 +393,18 @@ pub(crate) fn parse_statement_period(text: &str) -> Option<(NaiveDate, NaiveDate
                 parse_month_abbrev(sm.as_str()),
                 parse_month_abbrev(em.as_str()),
             ) {
-                let s_day: u32 = sd.as_str().parse().ok()?;
-                let e_day: u32 = ed.as_str().parse().ok()?;
-                let e_year: i32 = ey.as_str().parse().ok()?;
+                let (Ok(s_day), Ok(e_day), Ok(e_year)) = (
+                    sd.as_str().parse::<u32>(),
+                    ed.as_str().parse::<u32>(),
+                    ey.as_str().parse::<i32>(),
+                ) else {
+                    continue;
+                };
                 let s_year: i32 = if let Some(sy) = caps.name("s2_year") {
-                    sy.as_str().parse().ok()?
+                    let Ok(y) = sy.as_str().parse::<i32>() else {
+                        continue;
+                    };
+                    y
                 } else if s_month > e_month {
                     e_year - 1
                 } else {
@@ -511,6 +529,15 @@ mod tests {
     }
 
     #[test]
+    fn pdf_money_parses_credit_suffix_in_any_case() {
+        assert_eq!(parse_pdf_money_cents("125.49 CR"), Some(-12_549));
+        assert_eq!(parse_pdf_money_cents("125.49 Cr"), Some(-12_549));
+        assert_eq!(parse_pdf_money_cents("$1,234.56cr"), Some(-123_456));
+        assert_eq!(parse_pdf_money_cents("(1,234.56)"), Some(-123_456));
+        assert_eq!(parse_pdf_money_cents("1,234.56-"), Some(-123_456));
+    }
+
+    #[test]
     fn month_abbreviations_and_period_parsing() {
         assert_eq!(parse_month_abbrev("Jan"), Some(1));
         assert_eq!(parse_month_abbrev("JANUARY"), Some(1));
@@ -530,6 +557,21 @@ mod tests {
             Some((
                 NaiveDate::from_ymd_opt(2023, 12, 18).unwrap(),
                 NaiveDate::from_ymd_opt(2024, 1, 17).unwrap(),
+            ))
+        );
+    }
+
+    #[test]
+    fn period_parsing_skips_invalid_date_matches() {
+        // An earlier regex match whose dates don't exist (Feb 30) must not abort
+        // the search for a later valid range.
+        assert_eq!(
+            parse_statement_period(
+                "FEB 30, 2020 TO MAR 5, 2020 — From Sep 22, 2020 to Oct 5, 2020"
+            ),
+            Some((
+                NaiveDate::from_ymd_opt(2020, 9, 22).unwrap(),
+                NaiveDate::from_ymd_opt(2020, 10, 5).unwrap(),
             ))
         );
     }

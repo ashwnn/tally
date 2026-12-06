@@ -12,10 +12,10 @@ use std::collections::HashMap;
 pub struct AmexCsvParser;
 
 static LAST4_EXPLICIT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:x+|[*•]+|card|acct|account|last4)[-_ ]*(\d{4,5})\b").unwrap());
-static LAST4_TRAIL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:^|[^0-9])(\d{4,5})(?:[^0-9]|$)").unwrap());
+    Lazy::new(|| Regex::new(r"(?i)(?:^|[^a-z])(?:x+|[*•]+|card|acct|account|last4)[-_ ]*([0-9]{4,5})\b").unwrap());
+static LAST4_TRAIL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:^|[^0-9])([0-9]{4,5})(?:[^0-9]|$)").unwrap());
 static DATE_STAMP_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\b(?:19|20)\d{2}[-_]\d{2}(?:[-_]\d{2})?\b").unwrap());
+    Lazy::new(|| Regex::new(r"\b(?:19|20)[0-9]{2}[-_][0-9]{2}(?:[-_][0-9]{2})?\b").unwrap());
 static FX_RE: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)^\s*(?:(?P<cur1>[A-Z]{3})\s*)?(?P<num>[+-]?(?:\d{1,3}(?:,\d{3})*|\d+)(?:\.\d+)?)\s*(?P<cur2>[A-Z]{3})?\s*$").unwrap()
 });
@@ -482,6 +482,19 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         assert_eq!(
             parse_amex_date("1/5/2025"),
             Some(NaiveDate::from_ymd_opt(2025, 1, 5).unwrap())
+        );
+    }
+
+    #[test]
+    fn last4_from_filename_ignores_years_and_non_ascii_digits() {
+        assert_eq!(extract_amex_last4_from_filename("amex 2025.csv"), "AMEX");
+        assert_eq!(extract_amex_last4_from_filename("amex-2025-07-01.csv"), "AMEX");
+        assert_eq!(extract_amex_last4_from_filename("amex_x1008_2025-07.csv"), "1008");
+        assert_eq!(extract_amex_last4_from_filename("XXXX-41008.csv"), "1008");
+        assert_eq!(extract_amex_last4_from_filename("activity_card-2024.csv"), "2024");
+        assert_eq!(
+            extract_amex_last4_from_filename("card_\u{967}\u{968}\u{969}\u{96A}.csv"),
+            "AMEX"
         );
     }
 }

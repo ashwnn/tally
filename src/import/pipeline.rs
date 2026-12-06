@@ -175,31 +175,31 @@ pub fn import_bytes_with_options(
         None => parser.parse(&input)?,
     };
 
-    // 4. Upsert or look up forced account
-    let account = if let Some(acc_id) = forced_account_id {
-        db.get_account(acc_id)?
-            .ok_or_else(|| FinanceError::NotFound(format!("Account {}", acc_id)))?
-    } else {
-        db.upsert_account(
-            &parsed.account.institution,
-            parsed.account.account_type,
-            &parsed.account.last4,
-            None,
-            &parsed.account.currency,
-        )?
-    };
-
-    // 5. Archive encrypted original file if key is provided
-    let archived_path = if let Some(k) = key {
-        let p = archive_source_file(&cfg.archive_dir, k, &file_sha256, bytes)?;
-        Some(p.to_string_lossy().into_owned())
-    } else {
-        None
-    };
-
-    // 6-8. Persist statement, deduplicated transactions, and closing balance snapshot atomically
+    // 4-8. Persist account, statement, deduplicated transactions, and closing balance snapshot atomically
     db.conn().execute_batch("SAVEPOINT lfm_import_sp;")?;
-    let tx_res = (|| -> Result<(i64, Vec<i64>, usize)> {
+    let tx_res = (|| -> Result<(Account, Option<String>, i64, Vec<i64>, usize)> {
+        // 4. Upsert or look up forced account
+        let account = if let Some(acc_id) = forced_account_id {
+            db.get_account(acc_id)?
+                .ok_or_else(|| FinanceError::NotFound(format!("Account {}", acc_id)))?
+        } else {
+            db.upsert_account(
+                &parsed.account.institution,
+                parsed.account.account_type,
+                &parsed.account.last4,
+                None,
+                &parsed.account.currency,
+            )?
+        };
+
+        // 5. Archive encrypted original file if key is provided
+        let archived_path = if let Some(k) = key {
+            let p = archive_source_file(&cfg.archive_dir, k, &file_sha256, bytes)?;
+            Some(p.to_string_lossy().into_owned())
+        } else {
+            None
+        };
+
         let parser_ver = format!("{}:{}", parsed.parser_name, parsed.parser_version);
         let statement_id = db.insert_statement(
             account.id,
@@ -278,18 +278,13 @@ pub fn import_bytes_with_options(
         }
 
         // 8. Record closing balance snapshot if closing_cents is present.
-        // Liability accounts store closing_cents.abs() so net worth = assets - liabilities is unambiguous.
+        // Card parsers report the amount owed as positive and a credit balance as negative.
         if let Some(closing) = parsed.closing_cents {
-            let snapshot_balance = if !account.is_asset {
-                closing.abs()
-            } else {
-                closing
-            };
             db.record_balance_snapshot(
                 Some(account.id),
                 None,
                 parsed.period_end,
-                snapshot_balance,
+                closing,
                 "statement",
                 None,
                 None,
@@ -309,10 +304,10 @@ pub fn import_bytes_with_options(
             )),
         )?;
 
-        Ok((statement_id, inserted_txn_ids, skipped_duplicates))
+        Ok((account, archived_path, statement_id, inserted_txn_ids, skipped_duplicates))
     })();
 
-    let (statement_id, inserted_txn_ids, skipped_duplicates) = match tx_res {
+    let (account, archived_path, statement_id, inserted_txn_ids, skipped_duplicates) = match tx_res {
         Ok(res) => {
             db.conn().execute_batch("RELEASE SAVEPOINT lfm_import_sp;")?;
             res
@@ -911,6 +906,58 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         let snaps = db.list_balance_snapshots().unwrap();
         assert_eq!(snaps.len(), 1);
         assert_eq!(snaps[0].balance_cents, 12_000);
+    }
+
+    #[test]
+    fn card_credit_balance_snapshot_keeps_its_sign() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path());
+        let db = Database::open_in_memory().unwrap();
+        let cc_pdf = build_test_pdf(vec![vec![
+            (50.0, 750.0, "RBC Avion Visa"),
+            (50.0, 732.0, "4512 34** **** 5678"),
+            (50.0, 714.0, "STATEMENT FROM MAY 1, 2024 TO MAY 31, 2024"),
+            (430.0, 732.0, "Previous Balance"),
+            (525.0, 732.0, "$0.00"),
+            (430.0, 714.0, "New Balance"),
+            (525.0, 714.0, "-$50.00"),
+            (42.0, 640.0, "TRANSACTION DATE"),
+            (95.0, 640.0, "POSTING DATE"),
+            (150.0, 640.0, "ACTIVITY DESCRIPTION"),
+            (360.0, 640.0, "AMOUNT ($)"),
+            (42.0, 600.0, "MAY 10"),
+            (95.0, 600.0, "MAY 12"),
+            (150.0, 600.0, "PAYMENT - THANK YOU"),
+            (365.0, 600.0, "-$50.00"),
+        ]]);
+        let out = import_bytes(&db, &cfg, None, "visa.pdf", &cc_pdf, None, None).unwrap();
+        assert!(matches!(out, ImportOutcome::Imported(ref s) if s.reconciled));
+        let snaps = db.list_balance_snapshots().unwrap();
+        assert_eq!(snaps.len(), 1);
+        assert_eq!(snaps[0].balance_cents, -5_000);
+    }
+
+    #[test]
+    fn failed_import_rolls_back_account_statement_and_transactions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = test_config(tmp.path());
+        let db = Database::open_in_memory().unwrap();
+        db.conn()
+            .execute_batch("ALTER TABLE balance_snapshots RENAME TO balance_snapshots_gone;")
+            .unwrap();
+
+        let pdf = make_chequing_pdf();
+        assert!(import_bytes(&db, &cfg, None, "chequing_jun2024.pdf", &pdf, None, None).is_err());
+
+        assert!(db.list_accounts().unwrap().is_empty());
+        assert!(db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap()
+            .is_empty());
+        assert!(db
+            .statement_exists_by_sha256(&sha256_hex(&pdf))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

@@ -270,9 +270,8 @@ pub fn extract_pdf_spans_lopdf(
     let mut pages = Vec::with_capacity(page_count);
     for (idx, (&_page_no, &page_id)) in pages_map.iter().enumerate() {
         let page_num = idx + 1;
-        let content_bytes = doc.get_page_content_with_limit(
-            page_id, max_bytes.min(usize::MAX as u64) as usize,
-        ).map_err(|err| FinanceError::Parse(format!(
+        let max_stream_bytes = max_bytes.min(usize::MAX as u64) as usize;
+        let content_bytes = doc.get_page_content_with_limit(page_id, max_stream_bytes).map_err(|err| FinanceError::Parse(format!(
             "Failed to read content on PDF page {page_num}: {err}"
         )))?;
 
@@ -291,12 +290,18 @@ pub fn extract_pdf_spans_lopdf(
             &mut state,
             &mut stack,
             &mut spans,
+            &mut FormBudget { invocations: 4096, bytes: max_stream_bytes },
             0,
         )?;
         pages.push(spans);
     }
 
     Ok(PdfDocumentData { page_count, pages })
+}
+
+struct FormBudget {
+    invocations: usize,
+    bytes: usize,
 }
 
 const IDENTITY_MATRIX: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
@@ -426,6 +431,7 @@ fn interpret_content_stream(
     state: &mut GraphicsState,
     stack: &mut Vec<GraphicsState>,
     spans: &mut Vec<PositionedSpan>,
+    budget: &mut FormBudget,
     depth: usize,
 ) -> Result<()> {
     if depth > 8 {
@@ -612,10 +618,10 @@ fn interpret_content_stream(
                                 .and_then(|o| o.as_name().ok())
                                 .map(|n| n == b"Form")
                                 .unwrap_or(false);
-                            if is_form {
-                                if stack.len() < 64 {
-                                    stack.push(state.clone());
-                                }
+                            if is_form && budget.invocations > 0 {
+                                budget.invocations -= 1;
+                                let saved_state = state.clone();
+                                let saved_stack_len = stack.len();
                                 if let Ok(mat_obj) = stream.dict.get(b"Matrix") {
                                     if let Ok(arr) = mat_obj.as_array() {
                                         if arr.len() >= 6 {
@@ -648,10 +654,16 @@ fn interpret_content_stream(
                                 };
                                 let mut form_xobjects = page_xobjects.clone();
                                 collect_xobjects_from_dict(doc, &stream.dict, &mut form_xobjects);
-                                let form_bytes = stream
-                                    .decompressed_content()
-                                    .unwrap_or_else(|_| stream.content.clone());
-                                let _ = interpret_content_stream(
+                                let form_bytes = if stream.dict.has(b"Filter") {
+                                    stream.decompressed_content_with_limit(budget.bytes).ok()
+                                } else {
+                                    (stream.content.len() <= budget.bytes)
+                                        .then(|| stream.content.clone())
+                                };
+                                if let Some(form_bytes) = &form_bytes {
+                                    budget.bytes = budget.bytes.saturating_sub(form_bytes.len());
+                                }
+                                let _ = form_bytes.map(|form_bytes| interpret_content_stream(
                                     doc,
                                     &form_bytes,
                                     &form_fonts,
@@ -660,11 +672,11 @@ fn interpret_content_stream(
                                     state,
                                     stack,
                                     spans,
+                                    budget,
                                     depth + 1,
-                                );
-                                if let Some(prev) = stack.pop() {
-                                    *state = prev;
-                                }
+                                ));
+                                stack.truncate(saved_stack_len);
+                                *state = saved_state;
                             }
                         }
                     }
@@ -800,6 +812,7 @@ pub fn group_spans_into_rows(
         .iter()
         .filter(|s| s.page == page)
         .filter(|s| !s.text.trim().is_empty())
+        .filter(|s| s.x.is_finite() && s.y.is_finite())
         .filter(|s| x_min.map_or(true, |min_x| s.x >= min_x))
         .filter(|s| x_max.map_or(true, |max_x| s.x <= max_x))
         .cloned()
@@ -948,6 +961,7 @@ pub(crate) mod test_pdf_builder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lopdf::dictionary;
     use test_pdf_builder::build_test_pdf;
 
     #[test]
@@ -994,5 +1008,159 @@ mod tests {
         assert_eq!(rows[0].text(), "Date Description Amount");
         assert_eq!(rows[1].line_num, 2);
         assert_eq!(rows[1].text(), "15 Sep TIM HORTONS 4.50");
+    }
+
+    #[test]
+    fn row_grouping_drops_spans_with_non_finite_coordinates() {
+        let span = |x: f32, y: f32, text: &str| PositionedSpan {
+            page: 1,
+            x,
+            y,
+            text: text.to_string(),
+        };
+        let spans = vec![
+            span(50.0, 700.0, "Date"),
+            span(f32::NAN, 700.0, "BAD_X"),
+            span(120.0, f32::NAN, "BAD_Y"),
+            span(120.0, f32::INFINITY, "INF_Y"),
+            span(120.0, 700.0, "Description"),
+        ];
+        let rows = group_spans_into_rows(&spans, 1, 3.0, None, None);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].text(), "Date Description");
+    }
+
+    #[test]
+    fn form_xobject_text_is_extracted_and_decompression_is_bounded() {
+        let build = |form_text: &str, compress: bool| {
+            let mut doc = Document::with_version("1.5");
+            let pages_id = doc.new_object_id();
+            let font_id = doc.add_object(dictionary! {
+                "Type" => "Font",
+                "Subtype" => "Type1",
+                "BaseFont" => "Helvetica",
+            });
+            let form_ops = format!("BT /F1 10 Tf 1 0 0 1 50 700 Tm ({form_text}) Tj ET");
+            let mut form = lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                },
+                form_ops.into_bytes(),
+            );
+            if compress {
+                form.compress().unwrap();
+            }
+            let form_id = doc.add_object(form);
+            let resources_id = doc.add_object(dictionary! {
+                "Font" => dictionary! { "F1" => font_id },
+                "XObject" => dictionary! { "Fm1" => form_id },
+            });
+            let content_id = doc.add_object(lopdf::Stream::new(
+                dictionary! {},
+                b"q 1 0 0 1 10 0 cm /Fm1 Do Q BT /F1 10 Tf 1 0 0 1 50 600 Tm (AFTER) Tj ET".to_vec(),
+            ));
+            let page_id = doc.add_object(dictionary! {
+                "Type" => "Page",
+                "Parent" => pages_id,
+                "Resources" => resources_id,
+                "Contents" => content_id,
+            });
+            doc.objects.insert(
+                pages_id,
+                Object::Dictionary(dictionary! {
+                    "Type" => "Pages",
+                    "Kids" => vec![Object::Reference(page_id)],
+                    "Count" => 1,
+                }),
+            );
+            let catalog_id = doc.add_object(dictionary! {
+                "Type" => "Catalog",
+                "Pages" => pages_id,
+            });
+            doc.trailer.set("Root", catalog_id);
+            let mut out = Vec::new();
+            doc.save_to(&mut out).unwrap();
+            out
+        };
+
+        let small = build("INSIDE FORM", true);
+        let doc = extract_pdf_spans_lopdf(&small, 1024 * 1024, 10).unwrap();
+        let texts: Vec<(&str, f32)> = doc.pages[0].iter().map(|s| (s.text.as_str(), s.x)).collect();
+        assert_eq!(texts, vec![("INSIDE FORM", 60.0), ("AFTER", 50.0)]);
+
+        // A form stream that inflates far beyond the configured byte limit is not expanded.
+        let bomb = build(&"A".repeat(4 * 1024 * 1024), true);
+        assert!(bomb.len() < 64 * 1024);
+        let doc = extract_pdf_spans_lopdf(&bomb, 64 * 1024, 10).unwrap();
+        let texts: Vec<&str> = doc.pages[0].iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(texts, vec!["AFTER"]);
+    }
+
+    #[test]
+    fn repeatedly_invoked_nested_forms_are_bounded() {
+        let mut doc = Document::with_version("1.5");
+        let pages_id = doc.new_object_id();
+        let font_id = doc.add_object(dictionary! {
+            "Type" => "Font",
+            "Subtype" => "Type1",
+            "BaseFont" => "Helvetica",
+        });
+        let form = |ops: Vec<u8>| {
+            lopdf::Stream::new(
+                dictionary! {
+                    "Type" => "XObject",
+                    "Subtype" => "Form",
+                    "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                },
+                ops,
+            )
+        };
+        let mut xobjects = Dictionary::new();
+        let leaf = doc.add_object(form(b"q BT /F1 10 Tf 1 0 0 1 50 700 Tm (X) Tj ET".to_vec()));
+        xobjects.set("Fm0", leaf);
+        for level in 1..=7 {
+            let ops = format!("/Fm{} Do ", level - 1).repeat(16).into_bytes();
+            let id = doc.add_object(form(ops));
+            xobjects.set(format!("Fm{level}"), id);
+        }
+        let resources_id = doc.add_object(dictionary! {
+            "Font" => dictionary! { "F1" => font_id },
+            "XObject" => xobjects,
+        });
+        let content_id = doc.add_object(lopdf::Stream::new(
+            dictionary! {},
+            b"/Fm7 Do BT /F1 10 Tf 1 0 0 1 50 600 Tm (AFTER) Tj ET".to_vec(),
+        ));
+        let page_id = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "Resources" => resources_id,
+            "Contents" => content_id,
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages",
+                "Kids" => vec![Object::Reference(page_id)],
+                "Count" => 1,
+            }),
+        );
+        let catalog_id = doc.add_object(dictionary! {
+            "Type" => "Catalog",
+            "Pages" => pages_id,
+        });
+        doc.trailer.set("Root", catalog_id);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+
+        let started = std::time::Instant::now();
+        let extracted = extract_pdf_spans_lopdf(&bytes, 1024 * 1024, 10).unwrap();
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+        let spans = &extracted.pages[0];
+        assert!(spans.len() <= 4096);
+        let after = spans.iter().find(|s| s.text == "AFTER").unwrap();
+        assert_eq!((after.x, after.y), (50.0, 600.0));
     }
 }

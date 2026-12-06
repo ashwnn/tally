@@ -63,7 +63,11 @@ impl StatementParser for RbcCreditCardParser {
             0.97
         } else if lower.contains("previous balance") && lower.contains("new balance") {
             0.92
-        } else if has_card_brand && !lower.contains("details of your account activity") {
+        } else if has_card_brand
+            && !lower.contains("details of your account activity")
+            && !(lower.contains("withdrawals") && lower.contains("deposits"))
+            && !lower.contains("cheques & debits")
+        {
             0.86
         } else {
             0.0
@@ -242,7 +246,17 @@ impl StatementParser for RbcCreditCardParser {
                         merchant_province: None,
                         merchant_country: None,
                     });
-                } else if txn_date_opt.is_none() && raw_amount.is_none() && !desc_text.is_empty() {
+                } else if txn_date_opt.is_some() {
+                    warnings.push(format!(
+                        "Skipped row on page {} line {}: no amount",
+                        row.page, row.line_num
+                    ));
+                } else if raw_amount.is_some() {
+                    warnings.push(format!(
+                        "Skipped row on page {} line {}: no date",
+                        row.page, row.line_num
+                    ));
+                } else if !desc_text.is_empty() {
                     // Continuation line beneath the last transaction
                     if let Some(last_txn) = transactions.last_mut() {
                         process_continuation_line(last_txn, &desc_text);
@@ -718,5 +732,68 @@ mod tests {
         assert_eq!(t2.amount_cents, -4_200);
         assert_eq!(t2.raw_description, "STARBUCKS COFFEE #4012 TORONTO ON");
         assert_eq!(t2.reference.as_deref(), Some("74512344005009876543210"));
+    }
+
+    #[test]
+    fn partial_rows_missing_date_or_amount_emit_warnings_not_txns() {
+        let pdf = build_test_pdf(vec![vec![
+            (50.0, 750.0, "RBC Avion Visa Infinite"),
+            (50.0, 732.0, "4512 34** **** 5678"),
+            (50.0, 714.0, "STATEMENT FROM DEC 18, 2023 TO JAN 17, 2024"),
+            (430.0, 750.0, "STATEMENT SUMMARY"),
+            (430.0, 732.0, "Previous Balance"),
+            (525.0, 732.0, "$1,000.00"),
+            (430.0, 714.0, "New Balance"),
+            (525.0, 714.0, "$662.50"),
+            (42.0, 640.0, "TRANSACTION DATE"),
+            (95.0, 640.0, "POSTING DATE"),
+            (150.0, 640.0, "ACTIVITY DESCRIPTION"),
+            (360.0, 640.0, "AMOUNT ($)"),
+            (42.0, 600.0, "DEC 20"),
+            (95.0, 600.0, "DEC 22"),
+            (150.0, 600.0, "SAVE-ON-FOODS #988 VANCOUVER BC"),
+            (365.0, 600.0, "$120.50"),
+            // Date but no amount -> "no amount" warning
+            (42.0, 584.0, "DEC 24"),
+            (95.0, 584.0, "DEC 26"),
+            (150.0, 584.0, "MYSTERY HOLD"),
+            // Amount but no date -> "no date" warning
+            (150.0, 570.0, "ORPHAN CHARGE"),
+            (365.0, 570.0, "$9.99"),
+        ]]);
+        let input = ParserInput::from_bytes("rbc_avion_partial.pdf", pdf);
+        let res = RbcCreditCardParser.parse(&input).unwrap();
+        assert_eq!(res.transactions.len(), 1);
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.contains("no amount") && w.contains("page 1")), "{:?}", res.warnings);
+        assert!(res
+            .warnings
+            .iter()
+            .any(|w| w.contains("no date") && w.contains("page 1")), "{:?}", res.warnings);
+    }
+
+    #[test]
+    fn deposit_statement_mentioning_a_card_payment_is_not_detected_as_card() {
+        let pdf = build_test_pdf(vec![vec![
+            (50.0, 740.0, "RBC Royal Bank"),
+            (50.0, 722.0, "Your account statement"),
+            (50.0, 704.0, "Account number: 01111-2223334"),
+            (50.0, 686.0, "From Jun 1, 2024 to Jun 30, 2024"),
+            (50.0, 610.0, "Date"),
+            (110.0, 610.0, "Description"),
+            (350.0, 610.0, "Withdrawals ($)"),
+            (430.0, 610.0, "Deposits ($)"),
+            (505.0, 610.0, "Balance ($)"),
+            (50.0, 585.0, "10 Jun"),
+            (110.0, 585.0, "Online Banking Payment - VISA"),
+            (360.0, 585.0, "200.00"),
+            (505.0, 585.0, "2,800.00"),
+        ]]);
+        let input = ParserInput::from_bytes("statement.pdf", pdf);
+        assert_eq!(RbcCreditCardParser.detect(&input), 0.0);
+        let scores = crate::import::detect_best_parser(&input);
+        assert!(scores[0].1 < 0.8, "unexpected auto-selection: {:?}", scores);
     }
 }

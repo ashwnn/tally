@@ -139,6 +139,44 @@ mod tests {
     }
 
     #[test]
+    fn parses_cheques_and_debits_deposits_and_credits_columns() {
+        let pdf = build_test_pdf(vec![vec![
+            (50.0, 742.0, "RBC Royal Bank"),
+            (50.0, 724.0, "Your RBC personal banking account statement"),
+            (50.0, 706.0, "Account number: 05555-7654321"),
+            (50.0, 688.0, "From May 1, 2024 to May 31, 2024"),
+            (50.0, 665.0, "Your opening balance on May 1, 2024"),
+            (490.0, 665.0, "$1,000.00"),
+            (50.0, 648.0, "Your closing balance on May 31, 2024"),
+            (490.0, 648.0, "$1,650.00"),
+            (50.0, 630.0, "Details of your account activity"),
+            (50.0, 610.0, "Date"),
+            (110.0, 610.0, "Description"),
+            (330.0, 610.0, "Cheques & Debits ($)"),
+            (420.0, 610.0, "Deposits & Credits ($)"),
+            (515.0, 610.0, "Balance ($)"),
+            (50.0, 590.0, "03 May"),
+            (110.0, 590.0, "Payroll Deposit ACME CORP"),
+            (440.0, 590.0, "1,000.00"),
+            (515.0, 590.0, "2,000.00"),
+            (50.0, 570.0, "15 May"),
+            (110.0, 570.0, "Online Banking payment - VISA"),
+            (350.0, 570.0, "350.00"),
+            (515.0, 570.0, "1,650.00"),
+        ]]);
+        let input = ParserInput::from_bytes("statement.pdf", pdf);
+        let scores = crate::import::detect_best_parser(&input);
+        assert_eq!(scores[0].0, "rbc_chequing", "{:?}", scores);
+        assert!(scores[0].1 >= 0.9 && scores[1].1 < 0.8, "{:?}", scores);
+
+        let res = RbcChequingParser.parse(&input).unwrap();
+        assert_eq!(res.transactions.len(), 2);
+        assert_eq!(res.transactions[0].amount_cents, 100_000);
+        assert_eq!(res.transactions[1].amount_cents, -35_000);
+        assert!(res.reconciled, "{:?}", res.warnings);
+    }
+
+    #[test]
     fn gracefully_rejects_58_byte_server_error_file() {
         let server_err = b"Error 500: Unable to generate your PDF statement right now";
         assert_eq!(server_err.len(), 58);
