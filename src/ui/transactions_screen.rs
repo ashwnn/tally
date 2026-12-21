@@ -58,12 +58,6 @@ pub struct TransactionsState {
     pub rule_priority: i32,
 }
 
-impl Default for RuleMatchType {
-    fn default() -> Self {
-        RuleMatchType::Contains
-    }
-}
-
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     section_heading(
         ui,
@@ -134,7 +128,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 .flatten()
                 .map(|m| m.canonical_name)
                 .unwrap_or_else(|| format!("merchant #{}", mid));
-            status_badge(ui, &format!("Merchant: {}", name), theme_accent(ACCENT_BLUE, dark));
+            status_badge(
+                ui,
+                &format!("Merchant: {}", name),
+                theme_accent(ACCENT_BLUE, dark),
+            );
         }
         if app.txns_state.start_date.is_some() || app.txns_state.end_date.is_some() {
             let fmt = |d: Option<chrono::NaiveDate>| {
@@ -152,25 +150,24 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             );
         }
 
-        if app.txns_state.merchant_filter.is_some()
+        if (app.txns_state.merchant_filter.is_some()
             || app.txns_state.start_date.is_some()
             || app.txns_state.end_date.is_some()
             || app.txns_state.category_filter.is_some()
             || app.txns_state.account_filter.is_some()
             || !app.txns_state.search.is_empty()
             || app.txns_state.exclude_transfers
-            || app.txns_state.only_one_offs
+            || app.txns_state.only_one_offs)
+            && ui.button("Clear Filters").clicked()
         {
-            if ui.button("Clear Filters").clicked() {
-                app.txns_state.search.clear();
-                app.txns_state.account_filter = None;
-                app.txns_state.category_filter = None;
-                app.txns_state.merchant_filter = None;
-                app.txns_state.start_date = None;
-                app.txns_state.end_date = None;
-                app.txns_state.exclude_transfers = false;
-                app.txns_state.only_one_offs = false;
-            }
+            app.txns_state.search.clear();
+            app.txns_state.account_filter = None;
+            app.txns_state.category_filter = None;
+            app.txns_state.merchant_filter = None;
+            app.txns_state.start_date = None;
+            app.txns_state.end_date = None;
+            app.txns_state.exclude_transfers = false;
+            app.txns_state.only_one_offs = false;
         }
 
         if ui.button("Undo Last Edit").clicked() {
@@ -337,16 +334,20 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .show_ui(ui, |ui| {
                                 let filter = super::category_search(ui).to_lowercase();
                                 if "uncategorized".contains(&filter)
-                                    && ui.selectable_value(&mut selected, None, "Uncategorized").clicked()
+                                    && ui
+                                        .selectable_value(&mut selected, None, "Uncategorized")
+                                        .clicked()
                                 {
-                                    ui.close_menu();
+                                    ui.close();
                                 }
                                 for c in &categories {
                                     if let Some(lbl) = cat_map.get(&c.id) {
                                         if lbl.to_lowercase().contains(&filter)
-                                            && ui.selectable_value(&mut selected, Some(c.id), lbl).clicked()
+                                            && ui
+                                                .selectable_value(&mut selected, Some(c.id), lbl)
+                                                .clicked()
                                         {
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     }
                                 }
@@ -446,7 +447,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         false,
                     );
                 } else {
-                    app.set_toast(format!("Cleared category on transaction #{}", txn_id), false);
+                    app.set_toast(
+                        format!("Cleared category on transaction #{}", txn_id),
+                        false,
+                    );
                 }
                 app.mark_dirty();
             }
@@ -514,7 +518,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         app.txns_state.rule_priority = 110;
     }
 
-    let modal_max_w = (ui.ctx().screen_rect().width() - 48.0).clamp(300.0, 560.0);
+    let modal_max_w = (ui.ctx().content_rect().width() - 48.0).clamp(300.0, 560.0);
 
     // Split Transaction Modal
     if let Some(txn_id) = app.txns_state.split_txn_id {
@@ -551,7 +555,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                         if clbl.to_lowercase().contains(&filter)
                                             && ui.selectable_value(cat_id, c.id, clbl).clicked()
                                         {
-                                            ui.close_menu();
+                                            ui.close();
                                         }
                                     }
                                 }

@@ -9,8 +9,7 @@ use crate::db::Database;
 use crate::models::{format_cents, parse_amount_cents, AssetKind, Goal, GoalAssumptions};
 use crate::ui::theme::{
     kpi_card_grid, responsive_two_columns, section_card, section_heading, status_badge, style_plot,
-    KpiItem,
-    ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    KpiItem, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use chrono::{Datelike, Local, NaiveDate};
@@ -225,9 +224,12 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
 
     let as_of = Local::now().date_naive();
-    if app.goals_state.ledger_cache.as_ref().is_none_or(|cache| {
-        cache.revision != app.db_revision || cache.as_of != as_of
-    }) {
+    if app
+        .goals_state
+        .ledger_cache
+        .as_ref()
+        .is_none_or(|cache| cache.revision != app.db_revision || cache.as_of != as_of)
+    {
         let net_worth = compute_net_worth(&app.db).unwrap_or(NetWorthSummary {
             current_net_worth_cents: 0,
             current_assets_cents: 0,
@@ -275,13 +277,23 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         },
     };
 
-    let proj = project_goal(&active_goal, nw.current_net_worth_cents, trailing_savings, as_of);
+    let proj = project_goal(
+        &active_goal,
+        nw.current_net_worth_cents,
+        trailing_savings,
+        as_of,
+    );
     if app.goals_state.levers_cache.as_ref().is_none_or(|cache| {
         cache.revision != app.db_revision || cache.as_of != as_of || cache.goal != active_goal
     }) {
         let levers = compute_levers(
-            &app.db, &active_goal, nw.current_net_worth_cents, trailing_savings, as_of,
-        ).unwrap_or_default();
+            &app.db,
+            &active_goal,
+            nw.current_net_worth_cents,
+            trailing_savings,
+            as_of,
+        )
+        .unwrap_or_default();
         app.goals_state.levers_cache = Some(GoalLeversCache {
             revision: app.db_revision,
             as_of,
@@ -290,7 +302,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         });
     }
     let nw = nw.clone();
-    let levers = app.goals_state.levers_cache.as_ref()
+    let levers = app
+        .goals_state
+        .levers_cache
+        .as_ref()
         .map_or_else(Vec::new, |cache| cache.levers.clone());
 
     egui::ScrollArea::vertical()
@@ -427,32 +442,32 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         .show(ui, |plot_ui| {
                             if hist_len > 0 {
                                 plot_ui.line(
-                                    Line::new(hist_pts)
+                                    Line::new("", hist_pts)
                                         .name("Historical Net Worth")
                                         .color(ACCENT_BLUE)
                                         .width(2.5_f32),
                                 );
                             }
                             plot_ui.line(
-                                Line::new(base_pts)
+                                Line::new("", base_pts)
                                     .name("Base Projection")
                                     .color(INCOME_GREEN)
                                     .width(2.2_f32),
                             );
                             plot_ui.line(
-                                Line::new(high_pts)
+                                Line::new("", high_pts)
                                     .name("Optimistic (+2%)")
                                     .color(PURPLE_ACCENT)
                                     .style(egui_plot::LineStyle::Dashed { length: 6.0 }),
                             );
                             plot_ui.line(
-                                Line::new(low_pts)
+                                Line::new("", low_pts)
                                     .name("Conservative (-2%)")
                                     .color(WARN_AMBER)
                                     .style(egui_plot::LineStyle::Dashed { length: 6.0 }),
                             );
                             plot_ui.hline(
-                                HLine::new(proj.target_cents as f64 / 100.0)
+                                HLine::new("", proj.target_cents as f64 / 100.0)
                                     .name("Goal Target")
                                     .color(SPEND_RED),
                             );
@@ -984,10 +999,7 @@ mod tests {
         ];
 
         // With history: index 0..2 from history, index 2 = proj month 1
-        let labels = build_projection_date_labels(
-            &["2025-07".into(), "2025-08".into()],
-            &proj_pts,
-        );
+        let labels = build_projection_date_labels(&["2025-07".into(), "2025-08".into()], &proj_pts);
         assert_eq!(labels, vec!["2025-07", "2025-08", "2025-09"]);
 
         // Without history: index 0.. from proj directly
@@ -1001,7 +1013,13 @@ mod tests {
         let cfg = AppConfig::from_data_dir(tmp.keep());
         let db = Database::open_in_memory().unwrap();
         let mid = db
-            .upsert_manual_asset("Wealthsimple TFSA", AssetKind::Investment, false, "CAD", None)
+            .upsert_manual_asset(
+                "Wealthsimple TFSA",
+                AssetKind::Investment,
+                false,
+                "CAD",
+                None,
+            )
             .unwrap();
         db.record_balance_snapshot(
             None,

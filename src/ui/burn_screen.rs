@@ -61,7 +61,11 @@ struct BurnCache {
 
 /// A "YYYY-MM" month is partial when it is the latest month in the series and the
 /// latest transaction date falls before that month's last day.
-fn partial_month_label(month: &str, is_last: bool, latest_txn_date: Option<chrono::NaiveDate>) -> String {
+fn partial_month_label(
+    month: &str,
+    is_last: bool,
+    latest_txn_date: Option<chrono::NaiveDate>,
+) -> String {
     let partial = is_last
         && latest_txn_date.is_some_and(|d| {
             chrono::NaiveDate::parse_from_str(&format!("{}-01", month), "%Y-%m-%d")
@@ -344,25 +348,25 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             })
                             .show(ui, |plot_ui| {
                                 plot_ui.line(
-                                    Line::new(gross_pts)
+                                    Line::new("", gross_pts)
                                         .name("Monthly spending")
                                         .color(SPEND_RED)
                                         .width(2.0_f32),
                                 );
                                 plot_ui.line(
-                                    Line::new(rolling_pts)
+                                    Line::new("", rolling_pts)
                                         .name("3M Rolling Avg")
                                         .color(PURPLE_ACCENT)
                                         .width(2.5_f32),
                                 );
                                 plot_ui.line(
-                                    Line::new(trimmed_pts)
+                                    Line::new("", trimmed_pts)
                                         .name("Typical month")
                                         .color(ACCENT_BLUE)
                                         .width(1.8_f32),
                                 );
                                 plot_ui.line(
-                                    Line::new(essential_pts)
+                                    Line::new("", essential_pts)
                                         .name("Essentials")
                                         .color(WARN_AMBER)
                                         .width(1.8_f32),
@@ -440,13 +444,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             })
                             .show(ui, |plot_ui| {
                                 plot_ui.bar_chart(
-                                    BarChart::new(inc_bars).color(INCOME_GREEN).name("Income"),
+                                    BarChart::new("", inc_bars).color(INCOME_GREEN).name("Income"),
                                 );
                                 plot_ui.bar_chart(
-                                    BarChart::new(spend_bars).color(SPEND_RED).name("Spending"),
+                                    BarChart::new("", spend_bars).color(SPEND_RED).name("Spending"),
                                 );
                                 plot_ui.bar_chart(
-                                    BarChart::new(saved_bars).color(ACCENT_BLUE).name("Saved"),
+                                    BarChart::new("", saved_bars).color(ACCENT_BLUE).name("Saved"),
                                 );
                             });
 
@@ -614,13 +618,40 @@ mod tests {
             });
         }
 
-        let original_runway = app.burn_state.cache.as_ref().unwrap().cash_flow.runway_months;
-        app.burn_state.cache.as_mut().unwrap().cash_flow.runway_months = Some(-1.0);
+        let original_runway = app
+            .burn_state
+            .cache
+            .as_ref()
+            .unwrap()
+            .cash_flow
+            .runway_months;
+        app.burn_state
+            .cache
+            .as_mut()
+            .unwrap()
+            .cash_flow
+            .runway_months = Some(-1.0);
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_ui(ctx));
-        assert_eq!(app.burn_state.cache.as_ref().unwrap().cash_flow.runway_months, Some(-1.0));
+        assert_eq!(
+            app.burn_state
+                .cache
+                .as_ref()
+                .unwrap()
+                .cash_flow
+                .runway_months,
+            Some(-1.0)
+        );
 
         app.mark_dirty();
         let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_ui(ctx));
-        assert_eq!(app.burn_state.cache.as_ref().unwrap().cash_flow.runway_months, original_runway);
+        assert_eq!(
+            app.burn_state
+                .cache
+                .as_ref()
+                .unwrap()
+                .cash_flow
+                .runway_months,
+            original_runway
+        );
     }
 }

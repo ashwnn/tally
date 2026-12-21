@@ -21,7 +21,7 @@ pub struct ImportLogEntry {
 #[derive(Debug, Clone)]
 pub enum ImportEntryStatus {
     Imported {
-        summary: ImportSummary,
+        summary: Box<ImportSummary>,
         cascade: Option<CascadeStats>,
     },
     SkippedDuplicate {
@@ -544,7 +544,7 @@ fn show_statement_delete_confirmation(app: &mut FinanceApp, ctx: &egui::Context)
     let mut open = true;
     let mut confirmed = false;
     let mut cancelled = false;
-    let max_w = (ctx.screen_rect().width() - 48.0).clamp(300.0, 460.0);
+    let max_w = (ctx.content_rect().width() - 48.0).clamp(300.0, 460.0);
     egui::Window::new("Delete Statement?")
         .open(&mut open)
         .collapsible(false)
@@ -763,9 +763,25 @@ mod tests {
             .unwrap();
         let d = chrono::NaiveDate::from_ymd_opt(2025, 1, 1).unwrap();
         let sid = db
-            .insert_statement(acct.id, "feed", d, d, None, None, true, "test-1", "synthetic.pdf", None)
+            .insert_statement(
+                acct.id,
+                "feed",
+                d,
+                d,
+                None,
+                None,
+                true,
+                "test-1",
+                "synthetic.pdf",
+                None,
+            )
             .unwrap();
-        let mut app = FinanceApp::new(db, cfg, MasterKey::from_bytes([3u8; 32]), KeySource::Ephemeral);
+        let mut app = FinanceApp::new(
+            db,
+            cfg,
+            MasterKey::from_bytes([3u8; 32]),
+            KeySource::Ephemeral,
+        );
         app.active_screen = crate::ui::Screen::Import;
         (app, sid)
     }

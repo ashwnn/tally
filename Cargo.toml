@@ -12,15 +12,15 @@ sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 # UI
-eframe = { version = "0.31", default-features = true }
-egui = "0.31"
-egui_extras = { version = "0.31", features = ["datepicker"] }
-egui_plot = "0.31"
+eframe = { version = "0.33", default-features = true }
+egui = "0.33"
+egui_extras = { version = "0.33", features = ["datepicker"] }
+egui_plot = "0.34"
 rfd = "0.15"
 
 # Storage
-rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json", "backup"] }
-rusqlite_migration = "1.3"
+rusqlite = { version = "0.43", default-features = false, features = ["bundled", "chrono", "serde_json", "backup"] }
+rusqlite_migration = "2.9"
 
 # Parsing (CSV & PDF)
 csv = "1.3"
