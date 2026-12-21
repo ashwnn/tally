@@ -9,6 +9,18 @@
 5. Parse the account identifier, currency, statement period and balances, and all transaction rows. Preserve printed dates, posting dates, references and FX details where available. Store amounts as integer cents, with money out negative and money in positive. Test wrapped rows, continuation pages, and credits when your format supports them. Compare row counts and fields as well as balance reconciliation.
 6. Run `cargo test --locked --test parser_snapshots` and `cargo test --locked`. Locally test auto-detection with `cargo run --release -- --data-dir target/parser-check import --no-ollama local-statements/example.pdf`. Add `--parser your_parser_name` to test explicit selection.
 
+## Verify changes
+
+Run the full local gate before pushing:
+
+```powershell
+scripts/verify.ps1
+```
+
+This mirrors the CI pipeline exactly: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (which includes the visual layout audit in `tests/visual_ui.rs`), `cargo audit`, and the site production build. Use `-SkipSite` when a change cannot affect `site/`.
+
+Note: the CI workflow in `.github/workflows/ci.yml` is currently untested scaffolding — it was added while GitHub Actions credits were unavailable and has not yet executed on hosted runners. Until it is enabled, the local script above is the canonical quality gate.
+
 ## Submit a pull request
 
 Fork the repository, create a branch, and open a pull request against the default branch. In the description include the institution, supported layout, detection markers, synthetic coverage, and local validation results. Keep original statements and transaction details out of pull requests, screenshots, snapshots, and logs.

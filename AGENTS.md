@@ -6,3 +6,4 @@ For statement parser work, follow [CONTRIBUTING.md](CONTRIBUTING.md). The [READM
 - Keep real statements, ledger data, and personal transaction details out of repository files, snapshots, logs, and pull requests. Use generated fixtures.
 - Register parsers in `src/import/mod.rs`. Detect formats by content, reuse shared PDF extraction, and test both direct parsing and detection.
 - Verify row counts, transaction fields, amount signs, and reconciliation. Run `cargo test --locked`.
+- Before pushing, run the full local gate `scripts/verify.ps1` (fmt, clippy, tests including the visual layout audit, cargo audit, site build). It mirrors `.github/workflows/ci.yml`, which is untested scaffolding until GitHub Actions credits return.
