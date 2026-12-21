@@ -18,24 +18,19 @@ use crate::ui::theme::{
 use crate::ui::{FinanceApp, Screen};
 use chrono::{Datelike, Duration, Local, NaiveDate};
 use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, Vec2};
-use egui_plot::{
-    Bar, BarChart, Corner, Legend, Line, LineStyle, Plot, PlotPoints,
-};
+use egui_plot::{Bar, BarChart, Corner, Legend, Line, LineStyle, Plot, PlotPoints};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+type DrillTarget = Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpendingWindowPreset {
     OneMonth,
+    #[default]
     ThreeMonths,
     SixMonths,
     TwelveMonths,
     YearToDate,
     AllTime,
-}
-
-impl Default for SpendingWindowPreset {
-    fn default() -> Self {
-        SpendingWindowPreset::ThreeMonths
-    }
 }
 
 impl SpendingWindowPreset {
@@ -49,11 +44,11 @@ impl SpendingWindowPreset {
             Self::AllTime => "All",
         }
     }
-
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpendingSubTab {
+    #[default]
     Overview,
     Trends,
     Habits,
@@ -61,36 +56,20 @@ pub enum SpendingSubTab {
     ChangesAndAlerts,
 }
 
-impl Default for SpendingSubTab {
-    fn default() -> Self {
-        SpendingSubTab::Overview
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TrendChartMode {
+    #[default]
     NeedsVsWants,
     TopCategories,
 }
 
-impl Default for TrendChartMode {
-    fn default() -> Self {
-        TrendChartMode::NeedsVsWants
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum MerchantSortMode {
+    #[default]
     TotalSpend,
     MostVisits,
     HighestAvgTicket,
     BiggestIncrease,
-}
-
-impl Default for MerchantSortMode {
-    fn default() -> Self {
-        MerchantSortMode::TotalSpend
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -208,7 +187,7 @@ fn format_axis_dollars(val: f64, signed: bool) -> String {
     let bytes = s.as_bytes();
     let mut with_commas = String::with_capacity(s.len() + s.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             with_commas.push(',');
         }
         with_commas.push(b as char);
@@ -365,10 +344,8 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
     } else {
         Vec::new()
     };
-    let budgeted_ids: std::collections::HashSet<i64> = budget_statuses
-        .iter()
-        .map(|b| b.category_id)
-        .collect();
+    let budgeted_ids: std::collections::HashSet<i64> =
+        budget_statuses.iter().map(|b| b.category_id).collect();
     let mut budgetable_categories: Vec<(i64, String)> = {
         let labels = app.db.category_display_map().unwrap_or_default();
         app.db
@@ -377,7 +354,10 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
             .into_iter()
             .filter(|c| {
                 !budgeted_ids.contains(&c.id)
-                    && matches!(c.kind, CategoryKind::Essential | CategoryKind::Discretionary)
+                    && matches!(
+                        c.kind,
+                        CategoryKind::Essential | CategoryKind::Discretionary
+                    )
             })
             .map(|c| {
                 (
@@ -582,8 +562,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let earliest_date = cache.earliest_date;
     let latest_date = cache.latest_date;
 
-    let mut drill_category: Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)> = None;
-    let mut drill_merchant: Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)> = None;
+    let mut drill_category: DrillTarget = None;
+    let mut drill_merchant: DrillTarget = None;
     let mut drill_transaction: Option<i64> = None;
     let mut go_review = false;
     let mut go_subscriptions_tab = false;
@@ -603,14 +583,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     Some("Adjust your period or filters above, or import a statement to begin."),
                     |ui| {
                         ui.horizontal_wrapped(|ui| {
-                            if app.spending_state.account_filter.is_some()
+                            if (app.spending_state.account_filter.is_some()
                                 || app.spending_state.kind_filter.is_some()
                                 || app.spending_state.exclude_one_offs
-                                || app.spending_state.preset != SpendingWindowPreset::AllTime
+                                || app.spending_state.preset != SpendingWindowPreset::AllTime)
+                                && ui.button("Show All-Time Spending").clicked()
                             {
-                                if ui.button("Show All-Time Spending").clicked() {
-                                    clear_filters = true;
-                                }
+                                clear_filters = true;
                             }
                             if ui.button("Go to Import Statements").clicked() {
                                 go_import = true;
@@ -696,10 +675,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
     if let Some(category_id) = budget_actions.arm_remove {
         app.spending_state.pending_budget_remove = Some(category_id);
-        app.set_toast(
-            "Click \"Confirm Remove\" to delete this budget.",
-            false,
-        );
+        app.set_toast("Click \"Confirm Remove\" to delete this budget.", false);
     }
     if let Some(category_id) = budget_actions.confirm_remove {
         app.spending_state.pending_budget_remove = None;
@@ -803,7 +779,8 @@ fn bridge_drill_range(prev: &str, curr: &str) -> Option<(NaiveDate, NaiveDate)> 
 }
 
 fn has_partial_prior_window(analysis: &DetailedSpendingAnalysis, earliest_date: NaiveDate) -> bool {
-    let duration_days = (analysis.breakdown.end_date - analysis.breakdown.start_date).num_days() + 1;
+    let duration_days =
+        (analysis.breakdown.end_date - analysis.breakdown.start_date).num_days() + 1;
     let prev_start = analysis.breakdown.start_date - Duration::days(duration_days);
     analysis.breakdown.prev_total_spend_cents > 0 && earliest_date > prev_start
 }
@@ -886,6 +863,14 @@ fn render_compact_context_bar(
         });
 }
 
+/// Width of a single-line text in points, using the fonts cache (memoized, cheap per frame).
+fn measure_text_width(ui: &Ui, text: &str, font: egui::FontId) -> f32 {
+    ui.painter()
+        .layout_no_wrap(text.to_string(), font, Color32::WHITE)
+        .size()
+        .x
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_budgets_card(
     ui: &mut Ui,
@@ -896,7 +881,7 @@ fn render_budgets_card(
     new_budget_category: &mut Option<i64>,
     new_budget_amount: &mut String,
     pending_budget_remove: &mut Option<i64>,
-    drill_category: &mut Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>,
+    drill_category: &mut DrillTarget,
     actions: &mut BudgetActions,
 ) {
     let dark = ui.visuals().dark_mode;
@@ -906,7 +891,9 @@ fn render_budgets_card(
     section_card(
         ui,
         "Budgets",
-        Some("Monthly spending limits per category — green means on pace, amber at risk, red over."),
+        Some(
+            "Monthly spending limits per category — green means on pace, amber at risk, red over.",
+        ),
         |ui| {
             if budgets.is_empty() {
                 ui.label(
@@ -960,40 +947,56 @@ fn render_budgets_card(
                     };
                     ui.horizontal(|ui| {
                         // Reserve room for the Edit / Remove buttons.
-                        let reserve = if ui.available_width() >= 700.0 { 150.0 } else { 112.0 };
+                        let reserve = if ui.available_width() >= 700.0 {
+                            150.0
+                        } else {
+                            112.0
+                        };
                         let row_w = (ui.available_width() - reserve).max(80.0);
-                        let (rect, resp) = ui
-                            .allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
-                        ui.allocate_new_ui(
-                            egui::UiBuilder::new().max_rect(rect),
-                            |ui| {
+                        let (rect, resp) =
+                            ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                             ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::Label::new(
-                                        RichText::new(&st.category_name).strong(),
-                                    )
-                                    .truncate()
-                                    .wrap_mode(egui::TextWrapMode::Extend),
+                                // Budget the row width up-front: measure the fixed text
+                                // columns and give the flexible bar only what remains.
+                                // Deriving the bar width from space remaining *after* the
+                                // category label overflows the row allocation and inflates
+                                // every ancestor width through egui's rect unioning.
+                                let gap = ui.spacing().item_spacing.x;
+                                let inner = (row_w - gap * 3.0).max(0.0);
+                                let small_font = egui::FontId::proportional(11.5);
+                                let body_font = egui::TextStyle::Body.resolve(ui.style());
+                                let amount_text = format!(
+                                    "{} of {}",
+                                    format_cents(st.spent_cents),
+                                    format_cents(st.budget_cents)
                                 );
-                                let text_w = if ui.available_width() >= 700.0 { 330.0 } else { 210.0 };
-                                let bar_w = (ui.available_width() - text_w)
-                                    .clamp(40.0, 300.0);
-                                let frac =
-                                    (st.spent_cents as f32 / st.budget_cents.max(1) as f32)
-                                        .clamp(0.0, 1.0);
-                                let (bar_rect, _) = ui.allocate_exact_size(
-                                    Vec2::new(bar_w, 10.0),
-                                    Sense::hover(),
+                                let amount_w =
+                                    measure_text_width(ui, &amount_text, small_font.clone())
+                                        .min(inner * 0.5);
+                                let after_amount = (inner - amount_w).max(0.0);
+                                let status_w = measure_text_width(ui, &status_text, small_font)
+                                    .min(after_amount * 0.5);
+                                let rest = (after_amount - status_w).max(0.0);
+                                let cat_natural =
+                                    measure_text_width(ui, &st.category_name, body_font);
+                                let cat_w = cat_natural.min(rest * 0.6).max(0.0);
+                                let bar_w = (rest - cat_w).max(1.0);
+                                ui.add_sized(
+                                    Vec2::new(cat_w, 18.0),
+                                    egui::Label::new(RichText::new(&st.category_name).strong())
+                                        .truncate(),
                                 );
+                                let frac = (st.spent_cents as f32 / st.budget_cents.max(1) as f32)
+                                    .clamp(0.0, 1.0);
+                                let (bar_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(bar_w, 10.0), Sense::hover());
                                 let painter = ui.painter();
                                 painter.rect_filled(bar_rect, 5.0, track);
                                 let fill_w = bar_rect.width() * frac;
                                 if fill_w > 1.0 {
                                     painter.rect_filled(
-                                        Rect::from_min_size(
-                                            bar_rect.min,
-                                            Vec2::new(fill_w, 10.0),
-                                        ),
+                                        Rect::from_min_size(bar_rect.min, Vec2::new(fill_w, 10.0)),
                                         5.0,
                                         fill_col,
                                     );
@@ -1010,30 +1013,27 @@ fn render_budgets_card(
                                     ],
                                     Stroke::new(1.5_f32, fill_col),
                                 );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} of {}",
-                                        format_cents(st.spent_cents),
-                                        format_cents(st.budget_cents)
-                                    ))
-                                    .size(11.5),
+                                ui.add_sized(
+                                    Vec2::new(amount_w, 18.0),
+                                    egui::Label::new(RichText::new(amount_text).size(11.5))
+                                        .truncate(),
                                 );
-                                ui.label(
-                                    RichText::new(status_text)
-                                        .size(11.5)
-                                        .color(fill_col),
+                                ui.add_sized(
+                                    Vec2::new(status_w, 18.0),
+                                    egui::Label::new(
+                                        RichText::new(status_text).size(11.5).color(fill_col),
+                                    )
+                                    .truncate(),
                                 );
                             });
-                            },
-                        );
+                        });
                         if resp.clicked() {
                             *drill_category =
                                 Some((Some(st.category_id), Some((month_start, latest_date))));
                         }
                         if ui.small_button("Edit").clicked() {
                             *new_budget_category = Some(st.category_id);
-                            *new_budget_amount =
-                                format!("{:.2}", st.budget_cents as f64 / 100.0);
+                            *new_budget_amount = format!("{:.2}", st.budget_cents as f64 / 100.0);
                         }
                         let armed = *pending_budget_remove == Some(st.category_id);
                         if ui
@@ -1075,11 +1075,7 @@ fn render_budgets_card(
                         .width(220.0)
                         .show_ui(ui, |ui| {
                             for (cid, name) in budgetable_categories {
-                                ui.selectable_value(
-                                    new_budget_category,
-                                    Some(*cid),
-                                    name,
-                                );
+                                ui.selectable_value(new_budget_category, Some(*cid), name);
                             }
                         });
                     ui.add(
@@ -1092,14 +1088,12 @@ fn render_budgets_card(
                             (None, _) => actions
                                 .toasts
                                 .push(("Choose a category for the budget.".into(), true)),
-                            (Some(_), None) => actions.toasts.push((
-                                "Enter a valid budget amount, e.g. 400.00".into(),
-                                true,
-                            )),
-                            (Some(_), Some(c)) if c <= 0 => actions.toasts.push((
-                                "Enter a budget amount greater than zero.".into(),
-                                true,
-                            )),
+                            (Some(_), None) => actions
+                                .toasts
+                                .push(("Enter a valid budget amount, e.g. 400.00".into(), true)),
+                            (Some(_), Some(c)) if c <= 0 => actions
+                                .toasts
+                                .push(("Enter a budget amount greater than zero.".into(), true)),
                             (Some(cid), Some(cents)) => {
                                 actions.upserts.push((cid, cents));
                             }
@@ -1126,8 +1120,8 @@ fn render_overview_tab(
     new_budget_category: &mut Option<i64>,
     new_budget_amount: &mut String,
     pending_budget_remove: &mut Option<i64>,
-    drill_category: &mut Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>,
-    drill_merchant: &mut Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>,
+    drill_category: &mut DrillTarget,
+    drill_merchant: &mut DrillTarget,
     drill_transaction: &mut Option<i64>,
     go_review: &mut bool,
     go_subscriptions_tab: &mut bool,
@@ -1139,9 +1133,7 @@ fn render_overview_tab(
 
     // A. "This month" hero — pace vs typical, income context, needs/wants split.
     let month_title = pace
-        .and_then(|p| {
-            NaiveDate::parse_from_str(&format!("{}-01", p.month), "%Y-%m-%d").ok()
-        })
+        .and_then(|p| NaiveDate::parse_from_str(&format!("{}-01", p.month), "%Y-%m-%d").ok())
         .map(|d| d.format("%B %Y").to_string())
         .unwrap_or_else(|| "This Month".to_string());
     section_card(
@@ -1194,8 +1186,7 @@ fn render_overview_tab(
                     }
                     let tick_x =
                         rect.min.x + rect.width() * (typ_td as f32 / scale).clamp(0.0, 1.0);
-                    let end_x =
-                        rect.min.x + rect.width() * (typ_m as f32 / scale).clamp(0.0, 1.0);
+                    let end_x = rect.min.x + rect.width() * (typ_m as f32 / scale).clamp(0.0, 1.0);
                     painter.line_segment(
                         [
                             egui::pos2(tick_x, rect.min.y - 4.0),
@@ -1225,8 +1216,7 @@ fn render_overview_tab(
                     ui.add_space(6.0);
 
                     let delta = p.spent_to_date_cents - typ_td;
-                    let on_pace =
-                        (delta.abs() as f64) <= (typ_td.max(1) as f64) * 0.05;
+                    let on_pace = (delta.abs() as f64) <= (typ_td.max(1) as f64) * 0.05;
                     let (msg, col) = if on_pace {
                         (
                             "Right on your usual pace.".to_string(),
@@ -1306,8 +1296,7 @@ fn render_overview_tab(
                 let ess_frac = (analysis.essential_pct / 100.0).clamp(0.0, 1.0) as f32;
                 let bar_h = 8.0_f32;
                 let avail_w = ui.available_width().max(60.0);
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(avail_w, bar_h), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(avail_w, bar_h), Sense::hover());
                 let painter = ui.painter();
                 painter.rect_filled(rect, 4.0, bar_track_color(ui));
                 let ess_w = rect.width() * ess_frac;
@@ -1342,9 +1331,7 @@ fn render_overview_tab(
                     .color(sub_col),
                 );
             } else {
-                ui.label(
-                    RichText::new("No transactions this month yet.").color(sub_col),
-                );
+                ui.label(RichText::new("No transactions this month yet.").color(sub_col));
             }
         },
     );
@@ -1414,16 +1401,12 @@ fn render_overview_tab(
                                 category_id,
                                 start,
                                 end,
-                            } => {
-                                *drill_category = Some((*category_id, Some((*start, *end))))
-                            }
+                            } => *drill_category = Some((*category_id, Some((*start, *end)))),
                             InsightDrill::Merchant {
                                 merchant_id,
                                 start,
                                 end,
-                            } => {
-                                *drill_merchant = Some((Some(*merchant_id), Some((*start, *end))))
-                            }
+                            } => *drill_merchant = Some((Some(*merchant_id), Some((*start, *end)))),
                             InsightDrill::ReviewQueue => *go_review = true,
                             InsightDrill::Subscriptions => *go_subscriptions_tab = true,
                         }
@@ -1467,9 +1450,7 @@ fn render_overview_tab(
                         .color(sub_col),
                     );
                     ui.label(RichText::new("•").color(sub_col));
-                    ui.label(
-                        RichText::new(format!("Total: {}", format_cents(total))).strong(),
-                    );
+                    ui.label(RichText::new(format!("Total: {}", format_cents(total))).strong());
                     ui.label(RichText::new("•").color(sub_col));
                     ui.label(
                         RichText::new(format!("{}/day", format_cents(analysis.daily_avg_cents)))
@@ -1503,7 +1484,9 @@ fn render_overview_tab(
                         );
                     } else {
                         ui.label(
-                            RichText::new("No prior window data").size(12.0).color(sub_col),
+                            RichText::new("No prior window data")
+                                .size(12.0)
+                                .color(sub_col),
                         );
                     }
                 });
@@ -1527,6 +1510,12 @@ fn render_overview_tab(
             let track = bar_track_color(ui);
             let meter_w = if ui.available_width() >= 1200.0 { 140.0 } else { 82.0 };
 
+                    // The table's content-sized column minimums can exceed narrow card
+                    // widths; scroll horizontally like the app's other wide tables.
+                    egui::ScrollArea::horizontal()
+                        .id_salt(ui.id().with("category_table_hscroll"))
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
                     egui_extras::TableBuilder::new(ui)
                         .striped(true)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
@@ -1652,6 +1641,7 @@ fn render_overview_tab(
                                 });
                             }
                         });
+                        });
         },
     );
 
@@ -1726,7 +1716,11 @@ fn render_overview_tab(
                 Some("Your biggest single purchase and top merchants."),
                 |ui| {
                     if let Some(ref big) = analysis.largest_txn {
-                        ui.label(RichText::new("Largest Single Purchase").size(12.0).color(sub_col));
+                        ui.label(
+                            RichText::new("Largest Single Purchase")
+                                .size(12.0)
+                                .color(sub_col),
+                        );
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&big.merchant_name).size(14.5).strong());
                             status_badge(ui, &format_cents(big.amount_cents), SPEND_RED);
@@ -1758,7 +1752,11 @@ fn render_overview_tab(
                     });
                     ui.add_space(8.0);
 
-                    ui.label(RichText::new("Top 3 Merchants by Spend").size(12.0).color(sub_col));
+                    ui.label(
+                        RichText::new("Top 3 Merchants by Spend")
+                            .size(12.0)
+                            .color(sub_col),
+                    );
                     for m in analysis.breakdown.merchants.iter().take(3) {
                         ui.horizontal_wrapped(|ui| {
                             if ui.link(&m.merchant_name).clicked() {
@@ -1852,7 +1850,7 @@ fn render_trends_tab(
                 .show(ui, |plot_ui| {
                     if !analysis.cumulative_previous.is_empty() && prev_total > 0 {
                         plot_ui.line(
-                            Line::new(prev_pts)
+                            Line::new("", prev_pts)
                                 .name("Previous Period")
                                 .color(MUTED_TEXT)
                                 .width(2.0_f32)
@@ -1860,7 +1858,7 @@ fn render_trends_tab(
                         );
                     }
                     plot_ui.line(
-                        Line::new(curr_pts)
+                        Line::new("", curr_pts)
                             .name("Current Period")
                             .color(ACCENT_BLUE)
                             .width(2.6_f32),
@@ -1957,19 +1955,19 @@ fn render_trends_tab(
                                 .collect();
 
                             plot_ui.line(
-                                Line::new(total_pts)
+                                Line::new("", total_pts)
                                     .name("Total Spend")
                                     .color(SPEND_RED)
                                     .width(2.5_f32),
                             );
                             plot_ui.line(
-                                Line::new(ess_pts)
+                                Line::new("", ess_pts)
                                     .name("Essential")
                                     .color(ACCENT_BLUE)
                                     .width(2.0_f32),
                             );
                             plot_ui.line(
-                                Line::new(disc_pts)
+                                Line::new("", disc_pts)
                                     .name("Discretionary")
                                     .color(PURPLE_ACCENT)
                                     .width(2.0_f32),
@@ -1995,7 +1993,7 @@ fn render_trends_tab(
                                     .collect();
                                 let col = CATEGORY_PALETTE[cat_idx % CATEGORY_PALETTE.len()];
                                 plot_ui.line(
-                                    Line::new(pts)
+                                    Line::new("", pts)
                                         .name(short_cat_label(cat_name))
                                         .color(col)
                                         .width(2.2_f32),
@@ -2095,7 +2093,7 @@ fn render_trends_tab(
                                 d.txn_count,
                                 format_cents(d.avg_per_txn_cents)
                             ));
-                        plot_ui.bar_chart(BarChart::new(vec![bar]).color(col));
+                        plot_ui.bar_chart(BarChart::new("", vec![bar]).color(col));
                     }
                 });
         },
@@ -2107,7 +2105,7 @@ fn render_habits_tab(
     analysis: &DetailedSpendingAnalysis,
     recurring: &[RecurringCharge],
     sort_mode: &mut MerchantSortMode,
-    drill_merchant: &mut Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>,
+    drill_merchant: &mut DrillTarget,
 ) {
     let dark = ui.visuals().dark_mode;
     let sub_col = subtle_color(ui);
@@ -2250,7 +2248,7 @@ fn render_habits_tab(
             let mut sorted = analysis.breakdown.merchants.clone();
             match *sort_mode {
                 MerchantSortMode::TotalSpend => {
-                    sorted.sort_by(|a, b| b.spend_cents.cmp(&a.spend_cents));
+                    sorted.sort_by_key(|a| std::cmp::Reverse(a.spend_cents));
                 }
                 MerchantSortMode::MostVisits => {
                     sorted.sort_by(|a, b| {
@@ -2282,112 +2280,115 @@ fn render_habits_tab(
                 .unwrap_or(1)
                 .max(1) as f32;
             let track = bar_track_color(ui);
-            let meter_w = if ui.available_width() >= 1200.0 { 130.0 } else { 76.0 };
+            let meter_w = if ui.available_width() >= 1200.0 {
+                130.0
+            } else {
+                76.0
+            };
 
-                    egui_extras::TableBuilder::new(ui)
-                        .striped(true)
-                        .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(egui_extras::Column::remainder().at_least(110.0))
-                        .column(egui_extras::Column::initial(96.0).at_least(70.0))
-                        .column(egui_extras::Column::initial(meter_w + 12.0).at_least(80.0))
-                        .column(egui_extras::Column::initial(96.0).at_least(70.0))
-                        .column(egui_extras::Column::initial(56.0).at_least(48.0))
-                        .column(egui_extras::Column::initial(74.0).at_least(66.0))
-                        .column(egui_extras::Column::initial(66.0).at_least(56.0))
-                        .header(20.0, |mut header| {
-                            for h in [
-                                "Merchant", "Total Spend", "Relative", "vs Prior", "Visits",
-                                "Avg Ticket", "Visits / Mo",
-                            ] {
-                                header.col(|ui| {
-                                    ui.strong(h);
-                                });
-                            }
-                        })
-                        .body(|mut body| {
-                            for (i, m) in sorted.iter().take(25).enumerate() {
-                                let col = CATEGORY_PALETTE[i % CATEGORY_PALETTE.len()];
-                                body.row(18.0, |mut row| {
-                                    row.col(|ui| {
-                                        if ui.link(&m.merchant_name).clicked() {
-                                            *drill_merchant = Some((m.merchant_id, None));
-                                        }
-                                    });
-                                    row.col(|ui| {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format_cents(m.spend_cents))
-                                                        .strong(),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    row.col(|ui| {
-                                        ui.allocate_ui(Vec2::new(meter_w, 12.0), |ui| {
-                                            horizontal_bar_meter(
-                                                ui,
-                                                m.spend_cents as f32 / max_spend,
-                                                7.0,
-                                                col,
-                                                track,
-                                            );
-                                        });
-                                    });
-                                    row.col(|ui| {
-                                        let delta =
-                                            m.spend_cents - m.prev_window_spend_cents;
-                                        let dc = if delta > 0 {
-                                            accent_for_theme(SPEND_RED, dark)
-                                        } else if delta < 0 {
-                                            accent_for_theme(INCOME_GREEN, dark)
-                                        } else {
-                                            sub_col
-                                        };
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format_cents_signed(delta))
-                                                        .color(dc),
-                                                );
-                                            },
-                                        );
-                                    });
-                                    row.col(|ui| {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(m.txn_count.to_string());
-                                            },
-                                        );
-                                    });
-                                    row.col(|ui| {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(format_cents(m.avg_ticket_cents));
-                                            },
-                                        );
-                                    });
-                                    row.col(|ui| {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    RichText::new(format!(
-                                                        "{:.1}×",
-                                                        m.frequency_per_month
-                                                    ))
-                                                    .color(sub_col),
-                                                );
-                                            },
-                                        );
-                                    });
-                                });
-                            }
+            egui_extras::TableBuilder::new(ui)
+                .striped(true)
+                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                .column(egui_extras::Column::remainder().at_least(110.0))
+                .column(egui_extras::Column::initial(96.0).at_least(70.0))
+                .column(egui_extras::Column::initial(meter_w + 12.0).at_least(80.0))
+                .column(egui_extras::Column::initial(96.0).at_least(70.0))
+                .column(egui_extras::Column::initial(56.0).at_least(48.0))
+                .column(egui_extras::Column::initial(74.0).at_least(66.0))
+                .column(egui_extras::Column::initial(66.0).at_least(56.0))
+                .header(20.0, |mut header| {
+                    for h in [
+                        "Merchant",
+                        "Total Spend",
+                        "Relative",
+                        "vs Prior",
+                        "Visits",
+                        "Avg Ticket",
+                        "Visits / Mo",
+                    ] {
+                        header.col(|ui| {
+                            ui.strong(h);
                         });
+                    }
+                })
+                .body(|mut body| {
+                    for (i, m) in sorted.iter().take(25).enumerate() {
+                        let col = CATEGORY_PALETTE[i % CATEGORY_PALETTE.len()];
+                        body.row(18.0, |mut row| {
+                            row.col(|ui| {
+                                if ui.link(&m.merchant_name).clicked() {
+                                    *drill_merchant = Some((m.merchant_id, None));
+                                }
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format_cents(m.spend_cents)).strong(),
+                                        );
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.allocate_ui(Vec2::new(meter_w, 12.0), |ui| {
+                                    horizontal_bar_meter(
+                                        ui,
+                                        m.spend_cents as f32 / max_spend,
+                                        7.0,
+                                        col,
+                                        track,
+                                    );
+                                });
+                            });
+                            row.col(|ui| {
+                                let delta = m.spend_cents - m.prev_window_spend_cents;
+                                let dc = if delta > 0 {
+                                    accent_for_theme(SPEND_RED, dark)
+                                } else if delta < 0 {
+                                    accent_for_theme(INCOME_GREEN, dark)
+                                } else {
+                                    sub_col
+                                };
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format_cents_signed(delta)).color(dc),
+                                        );
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(m.txn_count.to_string());
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(format_cents(m.avg_ticket_cents));
+                                    },
+                                );
+                            });
+                            row.col(|ui| {
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        ui.label(
+                                            RichText::new(format!("{:.1}×", m.frequency_per_month))
+                                                .color(sub_col),
+                                        );
+                                    },
+                                );
+                            });
+                        });
+                    }
+                });
         },
     );
 }
@@ -2458,9 +2459,7 @@ fn render_subscriptions_tab(ui: &mut Ui, recurring: &[RecurringCharge], as_of: N
         Some("Recurring household bills with variable amounts — utilities, phone, rent."),
         |ui| {
             if bills.is_empty() {
-                ui.label(
-                    RichText::new("No variable bills detected.").color(sub_col),
-                );
+                ui.label(RichText::new("No variable bills detected.").color(sub_col));
             } else {
                 subscriptions_table(ui, "bills_grid", &bills, sub_col, as_of);
             }
@@ -2475,57 +2474,61 @@ fn subscriptions_table(
     sub_col: Color32,
     as_of: NaiveDate,
 ) {
-    egui::Grid::new(ui.id().with(salt))
-        .striped(true)
-        .num_columns(8)
-        .spacing([16.0, 5.0])
+    // The 8-column grid is naturally wider than narrow viewport cards; scroll it
+    // horizontally like the other wide tables in the app instead of overflowing.
+    egui::ScrollArea::horizontal()
+        .id_salt(ui.id().with((salt, "hscroll")))
         .show(ui, |ui| {
-            ui.strong("Merchant");
-            ui.strong("Cadence");
-            ui.strong("Avg");
-            ui.strong("Latest");
-            ui.strong("Monthly");
-            ui.strong("Yearly");
-            ui.strong("Last / Next");
-            ui.strong("");
-            ui.end_row();
-            for r in rows {
-                ui.label(&r.merchant_name);
-                ui.label(RichText::new(&r.cadence_label).color(sub_col));
-                ui.label(format_cents(r.avg_amount_cents));
-                ui.label(format_cents(r.latest_amount_cents));
-                ui.label(format_cents(
-                    (r.estimated_annual_cents as f64 / 12.0).round() as i64,
-                ));
-                ui.label(
-                    RichText::new(format_cents(r.estimated_annual_cents)).strong(),
-                );
-                ui.label(
-                    RichText::new(format!("{} to {}", r.last_seen, r.next_expected))
-                        .size(11.5)
-                        .color(sub_col),
-                );
-                ui.horizontal(|ui| {
-                    if (as_of - r.first_seen).num_days() <= 60 {
-                        status_badge(ui, "NEW", ACCENT_BLUE);
-                    }
-                    if r.previous_amount_cents.is_some_and(|prev| {
-                        r.latest_amount_cents - prev >= (prev / 50).max(100)
-                    }) {
-                        let prev = r.previous_amount_cents.unwrap();
-                        status_badge(
-                            ui,
-                            &format!(
-                                "PRICE UP {} > {}",
-                                format_cents(prev),
-                                format_cents(r.latest_amount_cents)
-                            ),
-                            SPEND_RED,
+            egui::Grid::new(ui.id().with(salt))
+                .striped(true)
+                .num_columns(8)
+                .spacing([16.0, 5.0])
+                .show(ui, |ui| {
+                    ui.strong("Merchant");
+                    ui.strong("Cadence");
+                    ui.strong("Avg");
+                    ui.strong("Latest");
+                    ui.strong("Monthly");
+                    ui.strong("Yearly");
+                    ui.strong("Last / Next");
+                    ui.strong("");
+                    ui.end_row();
+                    for r in rows {
+                        ui.label(&r.merchant_name);
+                        ui.label(RichText::new(&r.cadence_label).color(sub_col));
+                        ui.label(format_cents(r.avg_amount_cents));
+                        ui.label(format_cents(r.latest_amount_cents));
+                        ui.label(format_cents(
+                            (r.estimated_annual_cents as f64 / 12.0).round() as i64,
+                        ));
+                        ui.label(RichText::new(format_cents(r.estimated_annual_cents)).strong());
+                        ui.label(
+                            RichText::new(format!("{} to {}", r.last_seen, r.next_expected))
+                                .size(11.5)
+                                .color(sub_col),
                         );
+                        ui.horizontal(|ui| {
+                            if (as_of - r.first_seen).num_days() <= 60 {
+                                status_badge(ui, "NEW", ACCENT_BLUE);
+                            }
+                            if r.previous_amount_cents.is_some_and(|prev| {
+                                r.latest_amount_cents - prev >= (prev / 50).max(100)
+                            }) {
+                                let prev = r.previous_amount_cents.unwrap();
+                                status_badge(
+                                    ui,
+                                    &format!(
+                                        "PRICE UP {} > {}",
+                                        format_cents(prev),
+                                        format_cents(r.latest_amount_cents)
+                                    ),
+                                    SPEND_RED,
+                                );
+                            }
+                        });
+                        ui.end_row();
                     }
                 });
-                ui.end_row();
-            }
         });
 }
 
@@ -2538,7 +2541,7 @@ fn render_changes_and_alerts_tab(
     bridge_prev_month: &mut String,
     bridge_curr_month: &mut String,
     anomaly_threshold_dollars: &mut f64,
-    drill_category: &mut Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>,
+    drill_category: &mut DrillTarget,
 ) {
     let dark = ui.visuals().dark_mode;
     let sub_col = subtle_color(ui);
@@ -2577,7 +2580,11 @@ fn render_changes_and_alerts_tab(
                 if let Some(b) = bridge {
                     ui.add_space(4.0);
                     let col = accent_for_theme(
-                        if b.total_delta_cents > 0 { SPEND_RED } else { INCOME_GREEN },
+                        if b.total_delta_cents > 0 {
+                            SPEND_RED
+                        } else {
+                            INCOME_GREEN
+                        },
                         dark,
                     );
                     ui.label(
@@ -2595,7 +2602,11 @@ fn render_changes_and_alerts_tab(
                     );
                     ui.add_space(6.0);
 
-                    let max_bars = if ui.available_width() >= 1200.0 { 10 } else { 8 };
+                    let max_bars = if ui.available_width() >= 1200.0 {
+                        10
+                    } else {
+                        8
+                    };
                     let top_bridge: Vec<_> = b.items.iter().take(max_bars).collect();
                     let mut pos_bars = Vec::new();
                     let mut neg_bars = Vec::new();
@@ -2609,26 +2620,26 @@ fn render_changes_and_alerts_tab(
                         let v = item.delta_cents as f64 / 100.0;
                         if v >= 0.0 {
                             max_pos = max_pos.max(v);
-                            pos_bars.push(
-                                Bar::new(i as f64, v).width(0.58).name(format!(
-                                    "{} ({})",
-                                    short_cat_label(&item.category_name),
-                                    format_cents_signed(item.delta_cents)
-                                )),
-                            );
+                            pos_bars.push(Bar::new(i as f64, v).width(0.58).name(format!(
+                                "{} ({})",
+                                short_cat_label(&item.category_name),
+                                format_cents_signed(item.delta_cents)
+                            )));
                         } else {
                             min_neg = min_neg.min(v);
-                            neg_bars.push(
-                                Bar::new(i as f64, v).width(0.58).name(format!(
-                                    "{} ({})",
-                                    short_cat_label(&item.category_name),
-                                    format_cents_signed(item.delta_cents)
-                                )),
-                            );
+                            neg_bars.push(Bar::new(i as f64, v).width(0.58).name(format!(
+                                "{} ({})",
+                                short_cat_label(&item.category_name),
+                                format_cents_signed(item.delta_cents)
+                            )));
                         }
                     }
 
-                    let max_lbl_chars = if ui.available_width() >= 1200.0 { 16 } else { 11 };
+                    let max_lbl_chars = if ui.available_width() >= 1200.0 {
+                        16
+                    } else {
+                        11
+                    };
 
                     style_plot(Plot::new("mom_bridge_plot_v2"))
                         .height(195.0)
@@ -2652,94 +2663,95 @@ fn render_changes_and_alerts_tab(
                         })
                         .y_axis_formatter(|mark, _| format_axis_dollars(mark.value, true))
                         .show(ui, |plot_ui| {
-                            plot_ui.bar_chart(BarChart::new(pos_bars).color(SPEND_RED).name("Increase"));
-                            plot_ui.bar_chart(BarChart::new(neg_bars).color(INCOME_GREEN).name("Decrease"));
+                            plot_ui.bar_chart(
+                                BarChart::new("", pos_bars)
+                                    .color(SPEND_RED)
+                                    .name("Increase"),
+                            );
+                            plot_ui.bar_chart(
+                                BarChart::new("", neg_bars)
+                                    .color(INCOME_GREEN)
+                                    .name("Decrease"),
+                            );
                         });
 
                     ui.add_space(8.0);
                     {
-                            egui_extras::TableBuilder::new(ui)
-                                .striped(true)
-                                .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                                .column(egui_extras::Column::remainder().at_least(120.0))
-                                .column(egui_extras::Column::initial(96.0).at_least(70.0))
-                                .column(egui_extras::Column::initial(96.0).at_least(70.0))
-                                .column(egui_extras::Column::initial(96.0).at_least(70.0))
-                                .header(20.0, |mut header| {
-                                    header.col(|ui| {
-                                        ui.strong("Category");
-                                    });
-                                    header.col(|ui| {
-                                        ui.strong(&b.prev_month);
-                                    });
-                                    header.col(|ui| {
-                                        ui.strong(&b.curr_month);
-                                    });
-                                    header.col(|ui| {
-                                        ui.strong("Change");
-                                    });
-                                })
-                                .body(|mut body| {
-                                    for item in b.items.iter().take(12) {
-                                        body.row(18.0, |mut row| {
-                                            row.col(|ui| {
-                                                if ui.link(&item.category_name).clicked() {
-                                                    *drill_category =
-                                                        Some((item.category_id, None));
-                                                }
-                                            });
-                                            row.col(|ui| {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format_cents(
-                                                                item.prev_cents,
-                                                            ))
-                                                            .color(sub_col),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                            row.col(|ui| {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(format_cents(item.curr_cents));
-                                                    },
-                                                );
-                                            });
-                                            row.col(|ui| {
-                                                let dc = accent_for_theme(
-                                                    if item.delta_cents > 0 {
-                                                        SPEND_RED
-                                                    } else {
-                                                        INCOME_GREEN
-                                                    },
-                                                    dark,
-                                                );
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        ui.label(
-                                                            RichText::new(format_cents_signed(
-                                                                item.delta_cents,
-                                                            ))
-                                                            .strong()
-                                                            .color(dc),
-                                                        );
-                                                    },
-                                                );
-                                            });
-                                        });
-                                    }
+                        egui_extras::TableBuilder::new(ui)
+                            .striped(true)
+                            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+                            .column(egui_extras::Column::remainder().at_least(120.0))
+                            .column(egui_extras::Column::initial(96.0).at_least(70.0))
+                            .column(egui_extras::Column::initial(96.0).at_least(70.0))
+                            .column(egui_extras::Column::initial(96.0).at_least(70.0))
+                            .header(20.0, |mut header| {
+                                header.col(|ui| {
+                                    ui.strong("Category");
                                 });
+                                header.col(|ui| {
+                                    ui.strong(&b.prev_month);
+                                });
+                                header.col(|ui| {
+                                    ui.strong(&b.curr_month);
+                                });
+                                header.col(|ui| {
+                                    ui.strong("Change");
+                                });
+                            })
+                            .body(|mut body| {
+                                for item in b.items.iter().take(12) {
+                                    body.row(18.0, |mut row| {
+                                        row.col(|ui| {
+                                            if ui.link(&item.category_name).clicked() {
+                                                *drill_category = Some((item.category_id, None));
+                                            }
+                                        });
+                                        row.col(|ui| {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format_cents(
+                                                            item.prev_cents,
+                                                        ))
+                                                        .color(sub_col),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                        row.col(|ui| {
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(format_cents(item.curr_cents));
+                                                },
+                                            );
+                                        });
+                                        row.col(|ui| {
+                                            let dc = accent_for_theme(
+                                                if item.delta_cents > 0 {
+                                                    SPEND_RED
+                                                } else {
+                                                    INCOME_GREEN
+                                                },
+                                                dark,
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    ui.label(
+                                                        RichText::new(format_cents_signed(
+                                                            item.delta_cents,
+                                                        ))
+                                                        .strong()
+                                                        .color(dc),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    });
+                                }
+                            });
                     }
                 }
             }
@@ -2779,8 +2791,7 @@ fn render_changes_and_alerts_tab(
                     ui.horizontal_wrapped(|ui| {
                         status_badge(ui, badge, col);
                         ui.label(
-                            RichText::new(format!("{} • {}", a.txn_date, a.merchant_name))
-                                .strong(),
+                            RichText::new(format!("{} • {}", a.txn_date, a.merchant_name)).strong(),
                         );
                         ui.label(
                             RichText::new(format_cents(a.amount_cents))
@@ -2797,7 +2808,7 @@ fn render_changes_and_alerts_tab(
 }
 
 fn short_cat_label(full: &str) -> &str {
-    full.split('>').last().unwrap_or(full).trim()
+    full.split('>').next_back().unwrap_or(full).trim()
 }
 
 fn truncate_axis_label(s: &str, max_chars: usize) -> String {

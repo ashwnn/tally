@@ -11,18 +11,6 @@
 
 use chrono::NaiveDate;
 use egui::{Color32, Pos2, Rect, TextureId, Vec2};
-use tally::categorize::CascadeStats;
-use tally::config::AppConfig;
-use tally::crypto::{KeySource, MasterKey};
-use tally::db::{Database, NewTransaction};
-use tally::import::pipeline::ImportSummary;
-use tally::models::{
-    AccountType, AssetKind, CategorySource, Goal, GoalAssumptions,
-};
-use tally::ui::import_screen::{ImportEntryStatus, ImportLogEntry};
-use tally::ui::spending_screen::SpendingSubTab;
-use tally::ui::theme::apply_theme;
-use tally::ui::{BackgroundJobProgress, FinanceApp, Screen};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -31,6 +19,16 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::Instant;
+use tally::categorize::CascadeStats;
+use tally::config::AppConfig;
+use tally::crypto::{KeySource, MasterKey};
+use tally::db::{Database, NewTransaction};
+use tally::import::pipeline::ImportSummary;
+use tally::models::{AccountType, AssetKind, CategorySource, Goal, GoalAssumptions};
+use tally::ui::import_screen::{ImportEntryStatus, ImportLogEntry};
+use tally::ui::spending_screen::SpendingSubTab;
+use tally::ui::theme::apply_theme;
+use tally::ui::{BackgroundJobProgress, FinanceApp, Screen};
 
 // ============================================================================
 // Pure-Rust Software Rasterizer for egui::FullOutput -> RGBA8 PNG
@@ -49,10 +47,10 @@ impl SoftwareTexture {
         if self.width == 0 || self.height == 0 {
             return [255, 255, 255, 255];
         }
-        let x = ((u * self.width as f32).floor() as isize).clamp(0, self.width as isize - 1)
-            as usize;
-        let y = ((v * self.height as f32).floor() as isize).clamp(0, self.height as isize - 1)
-            as usize;
+        let x =
+            ((u * self.width as f32).floor() as isize).clamp(0, self.width as isize - 1) as usize;
+        let y =
+            ((v * self.height as f32).floor() as isize).clamp(0, self.height as isize - 1) as usize;
         self.pixels[y * self.width + x]
     }
 
@@ -110,19 +108,12 @@ impl SoftwareRenderer {
     /// Supports both full texture replacement (`pos == None`) and sub-rectangle updates (`pos == Some([px, py])`).
     pub fn apply_textures_set(&mut self, delta: &egui::TexturesDelta) {
         for (id, image_delta) in &delta.set {
-            let (src_w, src_h, src_pixels): (usize, usize, Vec<[u8; 4]>) = match &image_delta.image {
+            let (src_w, src_h, src_pixels): (usize, usize, Vec<[u8; 4]>) = match &image_delta.image
+            {
                 egui::ImageData::Color(color_img) => (
                     color_img.size[0],
                     color_img.size[1],
                     color_img.pixels.iter().map(|c| c.to_array()).collect(),
-                ),
-                egui::ImageData::Font(font_img) => (
-                    font_img.size[0],
-                    font_img.size[1],
-                    font_img
-                        .srgba_pixels(None)
-                        .map(|c| c.to_array())
-                        .collect(),
                 ),
             };
 
@@ -215,7 +206,7 @@ impl SoftwareRenderer {
 
             let tex = self.textures.get(&mesh.texture_id);
 
-            for tri in mesh.indices.chunks_exact(3) {
+            for tri in mesh.indices.as_chunks::<3>().0 {
                 let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
                 if i0 >= mesh.vertices.len()
                     || i1 >= mesh.vertices.len()
@@ -294,9 +285,9 @@ impl SoftwareRenderer {
                     if src[3] == 255 {
                         let opaque = [src[0], src[1], src[2], 255];
                         for py in min_y..=max_y {
-                            if let Some((xs, xe)) = scanline_span(
-                                min_x, max_x, row_w0, dx0, row_w1, dx1, row_w2, dx2,
-                            ) {
+                            if let Some((xs, xe)) =
+                                scanline_span(min_x, max_x, row_w0, dx0, row_w1, dx1, row_w2, dx2)
+                            {
                                 let row_off = py as usize * width;
                                 fb[row_off + xs..=row_off + xe].fill(opaque);
                             }
@@ -306,9 +297,9 @@ impl SoftwareRenderer {
                         }
                     } else {
                         for py in min_y..=max_y {
-                            if let Some((xs, xe)) = scanline_span(
-                                min_x, max_x, row_w0, dx0, row_w1, dx1, row_w2, dx2,
-                            ) {
+                            if let Some((xs, xe)) =
+                                scanline_span(min_x, max_x, row_w0, dx0, row_w1, dx1, row_w2, dx2)
+                            {
                                 let row_off = py as usize * width;
                                 for dst in &mut fb[row_off + xs..=row_off + xe] {
                                     *dst = blend_premul_over(src, *dst);
@@ -346,16 +337,20 @@ impl SoftwareRenderer {
                                 [
                                     (c0[0] as f32 * b0 + c1[0] as f32 * b1 + c2[0] as f32 * b2)
                                         .round()
-                                        .clamp(0.0, 255.0) as u8,
+                                        .clamp(0.0, 255.0)
+                                        as u8,
                                     (c0[1] as f32 * b0 + c1[1] as f32 * b1 + c2[1] as f32 * b2)
                                         .round()
-                                        .clamp(0.0, 255.0) as u8,
+                                        .clamp(0.0, 255.0)
+                                        as u8,
                                     (c0[2] as f32 * b0 + c1[2] as f32 * b1 + c2[2] as f32 * b2)
                                         .round()
-                                        .clamp(0.0, 255.0) as u8,
+                                        .clamp(0.0, 255.0)
+                                        as u8,
                                     (c0[3] as f32 * b0 + c1[3] as f32 * b1 + c2[3] as f32 * b2)
                                         .round()
-                                        .clamp(0.0, 255.0) as u8,
+                                        .clamp(0.0, 255.0)
+                                        as u8,
                                 ]
                             };
 
@@ -595,7 +590,18 @@ fn audit_primitives(
         if is_central_content {
             let visible_max_x = max_x.min(clipped.clip_rect.max.x);
             central_panel_max_x = central_panel_max_x.max(visible_max_x);
-            if max_x > viewport_width + 2.0 {
+            // Content inside an intentional horizontal ScrollArea (or any bounded inner
+            // container) is clipped to a region whose right edge sits strictly inside the
+            // viewport; the user scrolls to reveal the rest, so it is by design. Genuine
+            // overflow is content clipped only by full-width containers (the central panel
+            // or a vertical scroll area), whose clip reaches the viewport edge: those
+            // meshes bleed off the window edge and inflate ancestor widths.
+            // Threshold 4px: the central panel frame paints at content+inner_margin+stroke,
+            // so its solid background fill structurally overhangs the viewport by up to
+            // ~2.5px (stroke + pixel rounding) whenever content legitimately fills the full
+            // width. Genuine layout defects in this app are an order of magnitude larger.
+            let bounded_inside_viewport = clipped.clip_rect.max.x < viewport_width - 2.0;
+            if max_x > viewport_width + 4.0 && !bounded_inside_viewport {
                 let over_r = max_x - viewport_width;
                 horizontal_overflow_px = horizontal_overflow_px.max(over_r);
                 let over_b = (max_y - viewport_height).max(0.0);
@@ -642,7 +648,7 @@ fn audit_pixel_variance(rgba: &[u8], screen_name: &str) -> (usize, f64) {
     let mut count = 0u64;
 
     // Stride by 4 pixels (16 bytes) for rapid full-frame sampling while staying exact enough for variance.
-    for px in rgba.chunks_exact(4).step_by(4) {
+    for px in rgba.as_chunks::<4>().0.iter().step_by(4) {
         if distinct.len() < 512 {
             distinct.insert([px[0], px[1], px[2]]);
         }
@@ -1696,18 +1702,70 @@ fn seed_visual_test_db() -> SeededTestEnv {
 
     let snapshots: &[(NaiveDate, i64, i64, i64, i64, i64)] = &[
         // (date, cheq, visa, amex, tfsa, student_loan)
-        (d(2025, 7, 31), 710_000, -108_000, -92_000, 4_850_000, -1_250_000),
-        (d(2025, 8, 31), 785_000, -115_000, -88_000, 5_040_000, -1_210_000),
-        (d(2025, 9, 30), 845_000, -112_500, -94_000, 5_260_000, -1_170_000),
-        (d(2025, 10, 28), 962_450, -148_230, -136_840, 5_490_000, -1_130_000),
+        (
+            d(2025, 7, 31),
+            710_000,
+            -108_000,
+            -92_000,
+            4_850_000,
+            -1_250_000,
+        ),
+        (
+            d(2025, 8, 31),
+            785_000,
+            -115_000,
+            -88_000,
+            5_040_000,
+            -1_210_000,
+        ),
+        (
+            d(2025, 9, 30),
+            845_000,
+            -112_500,
+            -94_000,
+            5_260_000,
+            -1_170_000,
+        ),
+        (
+            d(2025, 10, 28),
+            962_450,
+            -148_230,
+            -136_840,
+            5_490_000,
+            -1_130_000,
+        ),
     ];
     for &(snap_date, b_cheq, b_visa, b_amex, b_tfsa, b_loan) in snapshots {
-        db.record_balance_snapshot(Some(cheq.id), None, snap_date, b_cheq, "statement", None, None)
-            .unwrap();
-        db.record_balance_snapshot(Some(visa.id), None, snap_date, b_visa, "statement", None, None)
-            .unwrap();
-        db.record_balance_snapshot(Some(amex.id), None, snap_date, b_amex, "statement", None, None)
-            .unwrap();
+        db.record_balance_snapshot(
+            Some(cheq.id),
+            None,
+            snap_date,
+            b_cheq,
+            "statement",
+            None,
+            None,
+        )
+        .unwrap();
+        db.record_balance_snapshot(
+            Some(visa.id),
+            None,
+            snap_date,
+            b_visa,
+            "statement",
+            None,
+            None,
+        )
+        .unwrap();
+        db.record_balance_snapshot(
+            Some(amex.id),
+            None,
+            snap_date,
+            b_amex,
+            "statement",
+            None,
+            None,
+        )
+        .unwrap();
         db.record_balance_snapshot(
             None,
             Some(tfsa_id),
@@ -1760,7 +1818,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             path: tmp_dir.path().join("Amex_Cobalt_1008_2025-10.csv"),
             filename: "Amex_Cobalt_1008_2025-10.csv".into(),
             status: ImportEntryStatus::Imported {
-                summary: ImportSummary {
+                summary: Box::new(ImportSummary {
                     statement_id: stmt_amex,
                     account: amex.clone(),
                     parser_name: "amex_csv".into(),
@@ -1780,7 +1838,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
                     inserted_txn_ids: vec![],
                     warnings: vec![],
                     archived_path: Some("archive/Amex_Cobalt_1008_2025-10.csv.enc".into()),
-                },
+                }),
                 cascade: Some(CascadeStats {
                     total: 24,
                     user_rule: 4,
@@ -1839,15 +1897,16 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
     let tex_id = TextureId::Managed(1);
 
     // 1) Initial 4x4 red texture
-    let base_img = egui::ColorImage::new([4, 4], Color32::from_rgb(200, 40, 40));
+    let base_img = egui::ColorImage::filled([4, 4], Color32::from_rgb(200, 40, 40));
     let mut delta_full = egui::TexturesDelta::default();
-    delta_full
-        .set
-        .push((tex_id, egui::epaint::ImageDelta::full(base_img, egui::TextureOptions::LINEAR)));
+    delta_full.set.push((
+        tex_id,
+        egui::epaint::ImageDelta::full(base_img, egui::TextureOptions::LINEAR),
+    ));
     renderer.apply_textures_set(&delta_full);
 
     // 2) Partial 2x2 green sub-rect update at (2, 2)
-    let patch_img = egui::ColorImage::new([2, 2], Color32::from_rgb(40, 220, 60));
+    let patch_img = egui::ColorImage::filled([2, 2], Color32::from_rgb(40, 220, 60));
     let mut delta_part = egui::TexturesDelta::default();
     delta_part.set.push((
         tex_id,
@@ -1902,9 +1961,21 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         ("import", Screen::Import, None),
         ("transactions", Screen::Transactions, None),
         ("review", Screen::Review, None),
-        ("spending_overview", Screen::Spending, Some(SpendingSubTab::Overview)),
-        ("spending_trends", Screen::Spending, Some(SpendingSubTab::Trends)),
-        ("spending_habits", Screen::Spending, Some(SpendingSubTab::Habits)),
+        (
+            "spending_overview",
+            Screen::Spending,
+            Some(SpendingSubTab::Overview),
+        ),
+        (
+            "spending_trends",
+            Screen::Spending,
+            Some(SpendingSubTab::Trends),
+        ),
+        (
+            "spending_habits",
+            Screen::Spending,
+            Some(SpendingSubTab::Habits),
+        ),
         (
             "spending_subscriptions",
             Screen::Spending,
@@ -1943,8 +2014,7 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         env.app.upload_dialog.open = false;
 
         // Global Background Progress Bar overlay
-        env.app.active_screen = Screen::Spending;
-        env.app.spending_state.active_tab = SpendingSubTab::Overview;
+        env.app.active_screen = Screen::Transactions;
         env.app.bg_progress = Some(BackgroundJobProgress {
             title: "Importing statements (34 / 112)".into(),
             detail: "Parsing Amex_Cobalt_1008_2025-10.csv…".into(),
@@ -1958,7 +2028,11 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
 
     // 3) Light mode spot checks at 1280x820 (4 shots)
     let light_spots: &[(&str, Screen, Option<SpendingSubTab>)] = &[
-        ("spending_overview", Screen::Spending, Some(SpendingSubTab::Overview)),
+        (
+            "spending_overview",
+            Screen::Spending,
+            Some(SpendingSubTab::Overview),
+        ),
         ("review", Screen::Review, None),
         ("settings", Screen::Settings, None),
         ("import", Screen::Import, None),
@@ -1990,13 +2064,13 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         .filter(|f| f.horizontal_overflow_px > 0.0)
         .collect();
     if overflowing.is_empty() {
-        println!("Layout Audit: 0 horizontal overflow warnings across all 38 screenshots!");
+        println!("Layout Audit: 0 horizontal overflow warnings across all 41 screenshots!");
     } else {
         println!(
-            "Layout Audit: {} frame(s) with horizontal mesh overflow (>2px past viewport):",
+            "Layout Audit: {} frame(s) with horizontal mesh overflow (>4px past viewport):",
             overflowing.len()
         );
-        for f in overflowing {
+        for f in &overflowing {
             println!(
                 "  - [{} {}x{}] {}: overflow_right={:.1}px ({} clipped box(es), central_max_x={:.1}/{:.0})",
                 f.theme,
@@ -2010,4 +2084,18 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
             );
         }
     }
+
+    assert!(
+        overflowing.is_empty(),
+        "horizontal layout overflow in {} frame(s): {}",
+        overflowing.len(),
+        overflowing
+            .iter()
+            .map(|f| format!(
+                "[{} {}x{}] {} +{:.1}px",
+                f.theme, f.width, f.height, f.screen_name, f.horizontal_overflow_px
+            ))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
 }
