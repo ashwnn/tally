@@ -48,7 +48,7 @@ hex = "0.4"
 chacha20poly1305 = "0.10"
 rand = "0.8"
 argon2 = "0.5"
-keyring = "3.6"
+keyring = "4.2"
 zeroize = { version = "1.8", features = ["derive"] }
 
 # CLI & Logging & Errors
