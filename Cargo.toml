@@ -12,7 +12,7 @@ sqlcipher = ["rusqlite/bundled-sqlcipher-vendored-openssl"]
 
 [dependencies]
 # UI
-eframe = { version = "0.33", default-features = true }
+eframe = { version = "0.38", default-features = true }
 egui = "0.33"
 egui_extras = { version = "0.33", features = ["datepicker"] }
 egui_plot = "0.34"
