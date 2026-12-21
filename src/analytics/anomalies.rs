@@ -276,7 +276,13 @@ mod tests {
         let m_cafe = db.upsert_merchant("Local Cafe", None).unwrap();
         let m_bike = db.upsert_merchant("Pro Bike Shop", None).unwrap();
 
-        let add = |date: &str, amt: i64, mid: Option<i64>, desc: &str, ref_s: Option<&str>, fp: &str| -> i64 {
+        let add = |date: &str,
+                   amt: i64,
+                   mid: Option<i64>,
+                   desc: &str,
+                   ref_s: Option<&str>,
+                   fp: &str|
+         -> i64 {
             db.insert_transaction_dedup(&NewTransaction {
                 account_id: acc.id,
                 statement_id: None,
@@ -305,21 +311,84 @@ mod tests {
         };
 
         // 1. Merchant spike at Local Cafe: median $10, spike $45 (> 2.5x and diff >= $25)
-        add("2025-01-01", -1_000, Some(m_cafe.id), "Local Cafe", Some("R1"), "c1");
-        add("2025-01-05", -1_000, Some(m_cafe.id), "Local Cafe", Some("R2"), "c2");
-        add("2025-01-10", -1_000, Some(m_cafe.id), "Local Cafe", Some("R3"), "c3");
-        let spike_id = add("2025-01-15", -4_500, Some(m_cafe.id), "Local Cafe", Some("R4"), "c4");
+        add(
+            "2025-01-01",
+            -1_000,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("R1"),
+            "c1",
+        );
+        add(
+            "2025-01-05",
+            -1_000,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("R2"),
+            "c2",
+        );
+        add(
+            "2025-01-10",
+            -1_000,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("R3"),
+            "c3",
+        );
+        let spike_id = add(
+            "2025-01-15",
+            -4_500,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("R4"),
+            "c4",
+        );
 
         // 2. Large new merchant ($350 >= $200)
-        let new_id = add("2025-01-20", -35_000, Some(m_bike.id), "Pro Bike Shop", Some("R5"), "b1");
+        let new_id = add(
+            "2025-01-20",
+            -35_000,
+            Some(m_bike.id),
+            "Pro Bike Shop",
+            Some("R5"),
+            "b1",
+        );
 
         // 3. Duplicate without distinct ref vs non-duplicate with distinct refs
-        add("2025-01-25", -2_500, Some(m_cafe.id), "Local Cafe", None, "d1");
-        let dup_id = add("2025-01-25", -2_500, Some(m_cafe.id), "Local Cafe", None, "d2");
+        add(
+            "2025-01-25",
+            -2_500,
+            Some(m_cafe.id),
+            "Local Cafe",
+            None,
+            "d1",
+        );
+        let dup_id = add(
+            "2025-01-25",
+            -2_500,
+            Some(m_cafe.id),
+            "Local Cafe",
+            None,
+            "d2",
+        );
 
         // Distinct references on same day/amount should NOT be flagged
-        add("2025-01-26", -1_200, Some(m_cafe.id), "Local Cafe", Some("REF-A"), "ok1");
-        add("2025-01-26", -1_200, Some(m_cafe.id), "Local Cafe", Some("REF-B"), "ok2");
+        add(
+            "2025-01-26",
+            -1_200,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("REF-A"),
+            "ok1",
+        );
+        add(
+            "2025-01-26",
+            -1_200,
+            Some(m_cafe.id),
+            "Local Cafe",
+            Some("REF-B"),
+            "ok2",
+        );
 
         let items = detect_anomalies(&db, 20_000).unwrap();
         assert!(items

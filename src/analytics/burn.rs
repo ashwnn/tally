@@ -210,10 +210,8 @@ fn compute_yoy_change(full_series: &[MonthlyBurnPoint], effective_window: usize)
         return None;
     }
 
-    let by_month: HashMap<&str, &MonthlyBurnPoint> = full_series
-        .iter()
-        .map(|p| (p.month.as_str(), p))
-        .collect();
+    let by_month: HashMap<&str, &MonthlyBurnPoint> =
+        full_series.iter().map(|p| (p.month.as_str(), p)).collect();
 
     if n >= 12 + effective_window {
         let curr_slice = &full_series[n - effective_window..];
@@ -291,6 +289,7 @@ mod tests {
     use crate::models::{AccountType, CategorySource};
     use chrono::NaiveDate;
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_txn(
         db: &Database,
         account_id: i64,
@@ -340,7 +339,10 @@ mod tests {
             .upsert_account("RBC", AccountType::Chequing, "1234", None, "CAD")
             .unwrap();
 
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let restaurants = db
             .find_category_by_path("Food > Restaurants")
             .unwrap()
@@ -359,18 +361,108 @@ mod tests {
             .unwrap();
 
         // Month 1: $1,000 groceries across 3 trips (<$500 each) + $200 dining + $500 transfer (ignored) + $300 savings (ignored)
-        insert_txn(&db, acc.id, "2025-01-03", -35_000, Some(groceries.id), None, false, "m1-g1");
-        insert_txn(&db, acc.id, "2025-01-06", -35_000, Some(groceries.id), None, false, "m1-g2");
-        insert_txn(&db, acc.id, "2025-01-09", -30_000, Some(groceries.id), None, false, "m1-g3");
-        insert_txn(&db, acc.id, "2025-01-10", -20_000, Some(restaurants.id), None, false, "m1-r");
-        insert_txn(&db, acc.id, "2025-01-12", -50_000, Some(transfer.id), Some("tg-1"), false, "m1-t");
-        insert_txn(&db, acc.id, "2025-01-15", -30_000, Some(savings.id), None, false, "m1-s");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-03",
+            -35_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m1-g1",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-06",
+            -35_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m1-g2",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-09",
+            -30_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m1-g3",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-10",
+            -20_000,
+            Some(restaurants.id),
+            None,
+            false,
+            "m1-r",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-12",
+            -50_000,
+            Some(transfer.id),
+            Some("tg-1"),
+            false,
+            "m1-t",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-15",
+            -30_000,
+            Some(savings.id),
+            None,
+            false,
+            "m1-s",
+        );
 
         // Month 2: $900 groceries across 3 trips (<$500 each) + $800 one-off shopping (above $500 outlier threshold)
-        insert_txn(&db, acc.id, "2025-02-04", -30_000, Some(groceries.id), None, false, "m2-g1");
-        insert_txn(&db, acc.id, "2025-02-11", -30_000, Some(groceries.id), None, false, "m2-g2");
-        insert_txn(&db, acc.id, "2025-02-17", -30_000, Some(groceries.id), None, false, "m2-g3");
-        insert_txn(&db, acc.id, "2025-02-18", -80_000, Some(shopping.id), None, true, "m2-o");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-04",
+            -30_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m2-g1",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-11",
+            -30_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m2-g2",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-17",
+            -30_000,
+            Some(groceries.id),
+            None,
+            false,
+            "m2-g3",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-18",
+            -80_000,
+            Some(shopping.id),
+            None,
+            true,
+            "m2-o",
+        );
 
         // Month 3: Split transaction -$400 total => -$250 groceries + -$150 restaurants
         let split_id = insert_txn(
@@ -446,15 +538,36 @@ mod tests {
         let acc = db
             .upsert_account("RBC", AccountType::Chequing, "9012", None, "CAD")
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let payroll = db
             .find_category_by_path("Income > Payroll & Salary")
             .unwrap()
             .unwrap();
 
-        insert_txn(&db, acc.id, "2025-01-05", -10_000, Some(groceries.id), None, false, "inc-g");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-05",
+            -10_000,
+            Some(groceries.id),
+            None,
+            false,
+            "inc-g",
+        );
         // Payroll correction (money out in an income category) is not spending.
-        insert_txn(&db, acc.id, "2025-01-06", -20_000, Some(payroll.id), None, false, "inc-p");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-06",
+            -20_000,
+            Some(payroll.id),
+            None,
+            false,
+            "inc-p",
+        );
 
         let report = compute_burn(&db, &BurnWindow::default()).unwrap();
         assert_eq!(report.monthly_series.len(), 1);
@@ -468,20 +581,77 @@ mod tests {
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1006", None, "CAD")
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let shopping = db
             .find_category_by_path("Shopping > General Shopping")
             .unwrap()
             .unwrap();
 
-        insert_txn(&db, acc.id, "2025-01-05", -30_000, Some(shopping.id), None, false, "rf-s1");
-        insert_txn(&db, acc.id, "2025-01-08", 10_000, Some(shopping.id), None, false, "rf-s2");
-        insert_txn(&db, acc.id, "2025-01-09", -5_000, Some(groceries.id), None, false, "rf-g1");
-        insert_txn(&db, acc.id, "2025-02-03", -4_000, Some(groceries.id), None, false, "rf-g2");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-05",
+            -30_000,
+            Some(shopping.id),
+            None,
+            false,
+            "rf-s1",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-08",
+            10_000,
+            Some(shopping.id),
+            None,
+            false,
+            "rf-s2",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-01-09",
+            -5_000,
+            Some(groceries.id),
+            None,
+            false,
+            "rf-g1",
+        );
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-03",
+            -4_000,
+            Some(groceries.id),
+            None,
+            false,
+            "rf-g2",
+        );
         // Refund of a January purchase landing in February cannot push February below zero.
-        insert_txn(&db, acc.id, "2025-02-04", 6_000, Some(shopping.id), None, false, "rf-s3");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-04",
+            6_000,
+            Some(shopping.id),
+            None,
+            false,
+            "rf-s3",
+        );
         // Uncategorized card credit is not a refund of anything.
-        insert_txn(&db, acc.id, "2025-02-05", 50_000, None, None, false, "rf-pay");
+        insert_txn(
+            &db,
+            acc.id,
+            "2025-02-05",
+            50_000,
+            None,
+            None,
+            false,
+            "rf-pay",
+        );
 
         let report = compute_burn(&db, &BurnWindow::default()).unwrap();
         assert_eq!(report.monthly_series.len(), 2);
@@ -502,7 +672,10 @@ mod tests {
         let acc = db
             .upsert_account("RBC", AccountType::Chequing, "5678", None, "CAD")
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
 
         // 13 months: 2024-01 ($1,000) through 2025-01 ($1,250 => +25% YoY)
         for idx in 0..13 {

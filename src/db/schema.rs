@@ -1,8 +1,9 @@
 use rusqlite_migration::{Migrations, M};
 
 pub fn migrations() -> Migrations<'static> {
-    Migrations::new(vec![M::up(
-        r#"
+    Migrations::new(vec![
+        M::up(
+            r#"
         PRAGMA foreign_keys = ON;
 
         CREATE TABLE IF NOT EXISTS accounts (
@@ -261,9 +262,9 @@ pub fn migrations() -> Migrations<'static> {
         GROUP BY e.month
         ORDER BY e.month ASC;
         "#,
-    ),
-    M::up(
-        r#"
+        ),
+        M::up(
+            r#"
         CREATE TABLE IF NOT EXISTS llm_learning_examples (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             merchant_name TEXT NOT NULL,
@@ -504,9 +505,9 @@ pub fn migrations() -> Migrations<'static> {
             WHERE lower(r.pattern) = lower(e.pattern) AND r.match_type = e.match_type
         );
         "#,
-    ),
-    M::up(
-        r#"
+        ),
+        M::up(
+            r#"
         -- Rebuild `budgets` as one monthly budget per category. The legacy shape
         -- (category_id, month, limit_cents) carries over via each category's
         -- most recent month's limit.
@@ -528,5 +529,6 @@ pub fn migrations() -> Migrations<'static> {
         DROP TABLE IF EXISTS budgets;
         ALTER TABLE budgets_new RENAME TO budgets;
         "#,
-    )])
+        ),
+    ])
 }

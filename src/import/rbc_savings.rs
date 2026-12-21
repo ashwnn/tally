@@ -1,5 +1,5 @@
 use crate::error::{FinanceError, Result};
-use crate::import::pdf::{PdfDocumentData, group_spans_into_rows, PdfRow, PositionedSpan};
+use crate::import::pdf::{group_spans_into_rows, PdfDocumentData, PdfRow, PositionedSpan};
 use crate::import::{
     assign_year_with_rollover, collapse_whitespace, extract_month_days, normalize_sign,
     parse_pdf_money_cents, parse_statement_period, DetectedAccount, ParserInput, RawTransaction,
@@ -12,8 +12,9 @@ use regex::Regex;
 
 pub struct RbcSavingsParser;
 
-static ACCOUNT_NUM_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:account\s*(?:number|no\.?|#)?\s*:?\s*)([0-9Xx*•\- ]{5,})").unwrap());
+static ACCOUNT_NUM_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:account\s*(?:number|no\.?|#)?\s*:?\s*)([0-9Xx*•\- ]{5,})").unwrap()
+});
 static RBC_ACCT_DIGITS_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b\d{5}[- ]\d{3}[- ]?\d{3,4}\b|\b\d{5}[- ]\d{7}\b").unwrap());
 
@@ -39,7 +40,13 @@ impl StatementParser for RbcSavingsParser {
     }
 
     fn parse_pdf(&self, input: &ParserInput, doc: &PdfDocumentData) -> Result<StatementResult> {
-        parse_rbc_deposit_statement(self.name(), self.version(), input, doc, AccountType::Savings)
+        parse_rbc_deposit_statement(
+            self.name(),
+            self.version(),
+            input,
+            doc,
+            AccountType::Savings,
+        )
     }
 }
 
@@ -64,8 +71,7 @@ pub(crate) fn score_rbc_deposit(text: &str, target: AccountType) -> f32 {
         return 0.0;
     }
 
-    let has_table_markers =
-        has_deposit_columns(&lower) && lower.contains("balance");
+    let has_table_markers = has_deposit_columns(&lower) && lower.contains("balance");
 
     // Inspect page 1 header/top lines before transaction list so transfer descriptions
     // mentioning another account type don't skew classification.
@@ -194,7 +200,13 @@ pub(crate) fn parse_rbc_deposit_statement(
     let mut pages_rows: Vec<Vec<PdfRow>> = Vec::with_capacity(doc.page_count);
     for page_idx in 0..doc.page_count {
         let page_num = page_idx + 1;
-        let rows = group_spans_into_rows(&doc.pages[page_idx], page_num, 3.0, Some(if page_idx == 0 { 35.0 } else { 12.0 }), None);
+        let rows = group_spans_into_rows(
+            &doc.pages[page_idx],
+            page_num,
+            3.0,
+            Some(if page_idx == 0 { 35.0 } else { 12.0 }),
+            None,
+        );
         pages_rows.push(rows);
     }
 
@@ -231,9 +243,7 @@ pub(crate) fn parse_rbc_deposit_statement(
                 continue;
             }
 
-            if is_deposit_footer_or_boilerplate(row, &lower)
-                || is_page_counter(&lower)
-            {
+            if is_deposit_footer_or_boilerplate(row, &lower) || is_page_counter(&lower) {
                 if lower.contains("closing balance") {
                     if closing_cents.is_none() {
                         closing_cents = last_money_in_row(row);
@@ -396,18 +406,24 @@ pub(crate) fn parse_rbc_deposit_statement(
                 (None, None) => {
                     // A new description at the column margin can start another
                     // same-day transaction whose amount is on the indented line below.
-                    let starts_transaction = row.spans.first().is_some_and(|span| {
-                        (span.x - cols.desc_x).abs() <= 4.0
-                    }) && page_rows.get(row_idx + 1).is_some_and(|next| {
-                        next.spans.first().is_some_and(|span| {
-                            span.x > cols.desc_x + 4.0 && span.x < cols.numeric_x_min
-                        }) && next.spans.iter().any(|span| {
-                            span.x >= cols.numeric_x_min
-                                && parse_pdf_money_cents(&span.text).is_some()
-                                && !matches!(classify_money_span(span, &cols), DepositMoneyCol::Balance)
-                        })
-                    });
-                    if starts_transaction && !desc_text.is_empty()
+                    let starts_transaction = row
+                        .spans
+                        .first()
+                        .is_some_and(|span| (span.x - cols.desc_x).abs() <= 4.0)
+                        && page_rows.get(row_idx + 1).is_some_and(|next| {
+                            next.spans.first().is_some_and(|span| {
+                                span.x > cols.desc_x + 4.0 && span.x < cols.numeric_x_min
+                            }) && next.spans.iter().any(|span| {
+                                span.x >= cols.numeric_x_min
+                                    && parse_pdf_money_cents(&span.text).is_some()
+                                    && !matches!(
+                                        classify_money_span(span, &cols),
+                                        DepositMoneyCol::Balance
+                                    )
+                            })
+                        });
+                    if starts_transaction
+                        && !desc_text.is_empty()
                         && pending.as_ref().is_some_and(|p| p.amount_cents.is_some())
                     {
                         let previous = pending.take().unwrap();
@@ -541,7 +557,8 @@ fn extract_deposit_account_last4(pages_rows: &[Vec<PdfRow>]) -> Option<String> {
             let text = row.text();
             if let Some(caps) = ACCOUNT_NUM_RE.captures(&text) {
                 if let Some(m) = caps.get(1) {
-                    let digits: String = m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
+                    let digits: String =
+                        m.as_str().chars().filter(|c| c.is_ascii_digit()).collect();
                     if digits.len() >= 4 {
                         return Some(digits[digits.len() - 4..].to_string());
                     }
@@ -603,7 +620,10 @@ fn detect_deposit_header_row(row: &PdfRow) -> Option<DepositColumns> {
     if !((lower.contains("withdraw") || lower.contains("debit"))
         && (lower.contains("deposit") || lower.contains("credit"))
         && lower.contains("balance"))
-        || row.spans.iter().any(|span| parse_pdf_money_cents(&span.text).is_some())
+        || row
+            .spans
+            .iter()
+            .any(|span| parse_pdf_money_cents(&span.text).is_some())
     {
         return None;
     }
@@ -773,7 +793,10 @@ mod tests {
             (490.0, 648.0, "$450.00"),
         ];
         page1.extend(header(610.0));
-        page1.extend([(50.0, 100.0, "28 May"), (110.0, 100.0, "Online Transfer to Chequing")]);
+        page1.extend([
+            (50.0, 100.0, "28 May"),
+            (110.0, 100.0, "Online Transfer to Chequing"),
+        ]);
         let mut page2 = vec![(50.0, 760.0, "Page 2 of 2")];
         page2.extend(header(720.0));
         page2.extend([
@@ -785,8 +808,14 @@ mod tests {
         let res = RbcSavingsParser.parse(&input).unwrap();
         assert_eq!(res.transactions.len(), 1, "{:?}", res.warnings);
         assert_eq!(res.transactions[0].amount_cents, -5_000);
-        assert_eq!(res.transactions[0].txn_date, NaiveDate::from_ymd_opt(2024, 5, 28).unwrap());
-        assert_eq!(res.transactions[0].raw_description, "Online Transfer to Chequing Ref 12345");
+        assert_eq!(
+            res.transactions[0].txn_date,
+            NaiveDate::from_ymd_opt(2024, 5, 28).unwrap()
+        );
+        assert_eq!(
+            res.transactions[0].raw_description,
+            "Online Transfer to Chequing Ref 12345"
+        );
         assert!(res.reconciled);
     }
 
@@ -801,8 +830,14 @@ mod tests {
         assert_eq!(res.account.institution, "RBC");
         assert_eq!(res.account.account_type, AccountType::Savings);
         assert_eq!(res.account.last4, "8901");
-        assert_eq!(res.period_start, NaiveDate::from_ymd_opt(2020, 9, 22).unwrap());
-        assert_eq!(res.period_end, NaiveDate::from_ymd_opt(2020, 10, 5).unwrap());
+        assert_eq!(
+            res.period_start,
+            NaiveDate::from_ymd_opt(2020, 9, 22).unwrap()
+        );
+        assert_eq!(
+            res.period_end,
+            NaiveDate::from_ymd_opt(2020, 10, 5).unwrap()
+        );
         assert_eq!(res.opening_cents, Some(100_000));
         assert_eq!(res.closing_cents, Some(137_525));
         assert!(res.reconciled);

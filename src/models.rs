@@ -21,7 +21,7 @@ impl AccountType {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "chequing" => Some(AccountType::Chequing),
             "savings" => Some(AccountType::Savings),
@@ -99,7 +99,7 @@ impl CategoryKind {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "essential" => Some(CategoryKind::Essential),
             "discretionary" => Some(CategoryKind::Discretionary),
@@ -164,7 +164,7 @@ impl CategorySource {
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub fn parse(s: &str) -> Self {
         match s {
             "rule" => CategorySource::Rule,
             "merchant_memory" => CategorySource::MerchantMemory,
@@ -250,9 +250,10 @@ pub struct Merchant {
     pub embedding: Option<Vec<f32>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum RuleMatchType {
+    #[default]
     Contains,
     Regex,
     Merchant,
@@ -267,7 +268,7 @@ impl RuleMatchType {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "contains" => Some(RuleMatchType::Contains),
             "regex" => Some(RuleMatchType::Regex),
@@ -323,7 +324,7 @@ impl AssetKind {
         }
     }
 
-    pub fn from_str(s: &str) -> Option<Self> {
+    pub fn parse(s: &str) -> Option<Self> {
         match s {
             "investment" => Some(AssetKind::Investment),
             "property" => Some(AssetKind::Property),
@@ -481,7 +482,7 @@ fn format_with_commas(n: u64) -> String {
     let bytes = s.as_bytes();
     let mut out = String::with_capacity(s.len() + s.len() / 3);
     for (i, &b) in bytes.iter().enumerate() {
-        if i > 0 && (bytes.len() - i) % 3 == 0 {
+        if i > 0 && (bytes.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(b as char);
@@ -510,7 +511,12 @@ pub fn parse_amount_cents(raw: &str) -> Option<i64> {
     }
     if cleaned.starts_with('-') || cleaned.starts_with('−') {
         negative = !negative;
-        cleaned = cleaned.chars().skip(1).collect::<String>().trim().to_string();
+        cleaned = cleaned
+            .chars()
+            .skip(1)
+            .collect::<String>()
+            .trim()
+            .to_string();
     } else if cleaned.ends_with('-') {
         negative = !negative;
         cleaned = cleaned[..cleaned.len() - 1].trim().to_string();

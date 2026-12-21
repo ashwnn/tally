@@ -1,6 +1,7 @@
 use anyhow::Result;
 use chrono::{Datelike, Local, NaiveDate};
 use clap::{Parser, Subcommand};
+use std::path::PathBuf;
 use tally::advisor::llm_advisor::{answer_freeform_question, generate_recommendations};
 use tally::analytics::burn::{compute_burn, BurnWindow};
 use tally::analytics::cashflow::compute_cash_flow;
@@ -17,7 +18,6 @@ use tally::ui::launch_desktop_app;
 use tally::{
     import_and_categorize_batch, import_and_categorize_file, BatchFileRequest, BatchImportEvent,
 };
-use std::path::PathBuf;
 
 #[derive(Parser)]
 #[command(
@@ -155,8 +155,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let (master_key, key_source) =
-        MasterKey::load_or_create_from_keychain(Some(&config.data_dir))?;
+    let (master_key, key_source) = MasterKey::load_or_create_from_keychain(Some(&config.data_dir))?;
     let db = Database::open(&config.db_path, Some(&master_key))?;
 
     match command {
@@ -413,17 +412,38 @@ fn main() -> Result<()> {
             let recurring = detect_recurring(&db)?;
 
             println!("=== Burn Rate ({}-month window) ===", burn.window_months);
-            println!("  Gross Burn:          {}/mo", format_cents(burn.gross_monthly_cents));
-            println!("  Essential Burn:      {}/mo", format_cents(burn.essential_monthly_cents));
-            println!("  Trimmed (Median):    {}/mo", format_cents(burn.trimmed_median_monthly_cents));
-            println!("  Trimmed (Mean):      {}/mo", format_cents(burn.trimmed_mean_monthly_cents));
+            println!(
+                "  Gross Burn:          {}/mo",
+                format_cents(burn.gross_monthly_cents)
+            );
+            println!(
+                "  Essential Burn:      {}/mo",
+                format_cents(burn.essential_monthly_cents)
+            );
+            println!(
+                "  Trimmed (Median):    {}/mo",
+                format_cents(burn.trimmed_median_monthly_cents)
+            );
+            println!(
+                "  Trimmed (Mean):      {}/mo",
+                format_cents(burn.trimmed_mean_monthly_cents)
+            );
             if let Some(yoy) = burn.yoy_change_pct {
                 println!("  YoY Change:          {:+.1}%", yoy);
             }
             println!("\n=== Cash Flow & Runway ===");
-            println!("  Trailing 12M Income: {}", format_cents(cf.trailing_12m_income_cents));
-            println!("  Trailing 12M Spend:  {}", format_cents(cf.trailing_12m_spending_cents));
-            println!("  Trailing 12M Saved:  {}", format_cents(cf.trailing_12m_saved_cents));
+            println!(
+                "  Trailing 12M Income: {}",
+                format_cents(cf.trailing_12m_income_cents)
+            );
+            println!(
+                "  Trailing 12M Spend:  {}",
+                format_cents(cf.trailing_12m_spending_cents)
+            );
+            println!(
+                "  Trailing 12M Saved:  {}",
+                format_cents(cf.trailing_12m_saved_cents)
+            );
             if let Some(sr) = cf.trailing_12m_savings_rate_pct {
                 println!("  Savings Rate:        {:.1}%", sr);
             }
@@ -431,9 +451,18 @@ fn main() -> Result<()> {
                 println!("  Runway:              {:.1} months", rw);
             }
             println!("\n=== Net Worth ===");
-            println!("  Net Worth:           {}", format_cents(nw.current_net_worth_cents));
-            println!("  Assets:              {}", format_cents(nw.current_assets_cents));
-            println!("  Liabilities:         {}", format_cents(nw.current_liabilities_cents));
+            println!(
+                "  Net Worth:           {}",
+                format_cents(nw.current_net_worth_cents)
+            );
+            println!(
+                "  Assets:              {}",
+                format_cents(nw.current_assets_cents)
+            );
+            println!(
+                "  Liabilities:         {}",
+                format_cents(nw.current_liabilities_cents)
+            );
             println!("  Recurring Charges:   {} detected", recurring.len());
         }
 
@@ -454,8 +483,9 @@ fn main() -> Result<()> {
                         existing.target_cents = (dollars * 100.0).round() as i64;
                     }
                     if let Some(year) = target_year {
-                        existing.target_date = NaiveDate::from_ymd_opt(year, existing.target_date.month(), 1)
-                            .unwrap_or(existing.target_date);
+                        existing.target_date =
+                            NaiveDate::from_ymd_opt(year, existing.target_date.month(), 1)
+                                .unwrap_or(existing.target_date);
                     }
                     db.upsert_goal(&existing)?;
                 }
@@ -478,7 +508,10 @@ fn main() -> Result<()> {
                 Goal { id, ..g }
             };
             let rec = generate_recommendations(&db, &config, &goal, as_of, !no_ollama)?;
-            println!("[Model: {} | Status: {}]\n\n{}", rec.model, rec.status, rec.text);
+            println!(
+                "[Model: {} | Status: {}]\n\n{}",
+                rec.model, rec.status, rec.text
+            );
         }
 
         Commands::Ask {
@@ -497,7 +530,11 @@ fn main() -> Result<()> {
         Commands::Backup { out, passphrase } => {
             let passphrase = resolve_backup_passphrase(passphrase)?;
             let bytes = db.export_encrypted_backup(&out, &passphrase)?;
-            println!("Created encrypted backup ({} bytes) at {}", bytes, out.display());
+            println!(
+                "Created encrypted backup ({} bytes) at {}",
+                bytes,
+                out.display()
+            );
         }
 
         Commands::RestoreBackup { .. } => unreachable!("restore runs before the ledger is opened"),
@@ -542,7 +579,9 @@ fn resolve_backup_passphrase(flag: Option<String>) -> Result<String> {
     std::io::stdin().read_line(&mut line)?;
     let p = line.trim_end_matches(['\r', '\n']).to_string();
     if p.is_empty() {
-        anyhow::bail!("No backup passphrase given (use --passphrase, TALLY_BACKUP_PASSPHRASE, or stdin)");
+        anyhow::bail!(
+            "No backup passphrase given (use --passphrase, TALLY_BACKUP_PASSPHRASE, or stdin)"
+        );
     }
     Ok(p)
 }

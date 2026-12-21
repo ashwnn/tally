@@ -10,25 +10,22 @@ pub struct CleanedMerchant {
 }
 
 static RE_MULTI_SPACE: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+").unwrap());
-static RE_URL: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b(?:https?://\S+|www\.\S+|help\.[a-z0-9.-]+\.[a-z]{2,})").unwrap());
+static RE_URL: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)\b(?:https?://\S+|www\.\S+|help\.[a-z0-9.-]+\.[a-z]{2,})").unwrap()
+});
 static RE_REF_WITH_STAR: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(?:\s*\*[a-z0-9]*\d[a-z0-9]*|\s+(?:ca|us|com)\*[a-z0-9]{4,})\b").unwrap()
 });
 static RE_POSTAL_CODE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"(?i)\b[a-z]\d[a-z]\s*\d[a-z]\d\s*$").unwrap());
-static RE_PHONE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"\b(?:1[-.\s]?)?\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\s*$").unwrap()
-});
+static RE_PHONE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"\b(?:1[-.\s]?)?\d{3}[-.\s]?\d{3}[-.\s]?\d{4}\s*$").unwrap());
 static RE_STORE_NUM: Lazy<Regex> = Lazy::new(|| {
     Regex::new(r"(?i)(?:\s*#\s*\d+[a-z0-9-]*|\b(?:store|str|no\.?|unit|ste|branch|loc)\s*#?\s*\d+[a-z]?)\b").unwrap()
 });
-static RE_TRAILING_DIGITS: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\s+\d{4,}\s*$").unwrap());
-static RE_TRAILING_PUNCT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"[\s*,\-/:;]+$").unwrap());
-static RE_LEADING_PUNCT: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"^[\s*,\-/:;]+").unwrap());
+static RE_TRAILING_DIGITS: Lazy<Regex> = Lazy::new(|| Regex::new(r"\s+\d{4,}\s*$").unwrap());
+static RE_TRAILING_PUNCT: Lazy<Regex> = Lazy::new(|| Regex::new(r"[\s*,\-/:;]+$").unwrap());
+static RE_LEADING_PUNCT: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[\s*,\-/:;]+").unwrap());
 
 static PROCESSOR_PREFIXES: &[&str] = &[
     "INTERAC POS PURCHASE",
@@ -176,17 +173,34 @@ static SINGLE_WORD_CITIES: &[&str] = &[
 ];
 
 static UNAMBIGUOUS_PROVINCES: &[&str] = &[
-    "BC", "AB", "SK", "MB", "QC", "NB", "NS", "PE", "NL", "YT", "NT", "NU",
-    "BRITISH COLUMBIA", "ALBERTA", "SASKATCHEWAN", "MANITOBA", "ONTARIO",
-    "QUEBEC", "NOVA SCOTIA", "NEW BRUNSWICK",
+    "BC",
+    "AB",
+    "SK",
+    "MB",
+    "QC",
+    "NB",
+    "NS",
+    "PE",
+    "NL",
+    "YT",
+    "NT",
+    "NU",
+    "BRITISH COLUMBIA",
+    "ALBERTA",
+    "SASKATCHEWAN",
+    "MANITOBA",
+    "ONTARIO",
+    "QUEBEC",
+    "NOVA SCOTIA",
+    "NEW BRUNSWICK",
 ];
 
 static ACRONYMS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
     [
-        "BC", "GNC", "H&M", "RBC", "T&T", "LCBO", "TD", "BMO", "CIBC", "HSBC",
-        "ICBC", "CRA", "SAQ", "TTC", "KFC", "DQ", "A&W", "JJ", "BCLC", "MEC",
-        "REI", "CVS", "UPS", "DHL", "AT&T", "USA", "ATM", "FX", "BBQ", "VIP",
-        "AB", "QC", "NB", "NS", "SK", "MB", "NL", "PE", "YT", "NT", "NU",
+        "BC", "GNC", "H&M", "RBC", "T&T", "LCBO", "TD", "BMO", "CIBC", "HSBC", "ICBC", "CRA",
+        "SAQ", "TTC", "KFC", "DQ", "A&W", "JJ", "BCLC", "MEC", "REI", "CVS", "UPS", "DHL", "AT&T",
+        "USA", "ATM", "FX", "BBQ", "VIP", "AB", "QC", "NB", "NS", "SK", "MB", "NL", "PE", "YT",
+        "NT", "NU",
     ]
     .into_iter()
     .collect()
@@ -225,37 +239,175 @@ static BRAND_TOKENS: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| {
 /// Words used to split smashed-together uppercase restaurant/merchant names like `KAMURASUSHI`.
 static SPLIT_LEXICON: Lazy<Vec<&'static str>> = Lazy::new(|| {
     let mut words = vec![
-        "SUSHI", "RAMEN", "PIZZA", "BURGERS", "BURGER", "GRILL", "CAFE", "COFFEE",
-        "BAKERY", "KITCHEN", "BISTRO", "THAI", "PHO", "CURRY", "SHAWARMA", "DONAIR",
-        "TACOS", "TACO", "POKE", "NOODLES", "NOODLE", "DUMPLINGS", "DUMPLING",
-        "EXPRESS", "HOUSE", "PALACE", "GARDEN", "MARKET", "MART", "FOODS", "LIQUOR",
-        "STORE", "SHOP", "DELI", "SUBS", "WOK", "BBQ", "KEBAB", "FALAFEL", "CHICKEN",
-        "PASTA", "BOBA", "DONUTS", "BAGELS", "BAGEL", "BREAD", "CAKE", "GELATO",
-        "CREAMERY", "STEAKHOUSE", "STEAK", "SEAFOOD", "WINGS", "HOTPOT", "IZAKAYA",
-        "TERIYAKI", "TEMPURA", "GYOZA", "UDON", "SOBA", "BENTO", "BOWLS", "BOWL",
-        "SALAD", "WRAPS", "JUICE", "SMOOTHIE", "ROASTERY", "ROASTERS", "BREWERY",
-        "TAPROOM", "PANTRY", "TABLE", "DRAGON", "GOLDEN", "ROYAL", "FRESH", "TOKYO",
-        "OSAKA", "KYOTO", "SAIGON", "BANGKOK", "SEOUL", "TAIPEI", "BEIJING",
-        "SZECHUAN", "BOMBAY", "DELHI", "GREEK", "ITALIAN", "MEXICAN", "KOREAN",
-        "JAPANESE", "VIETNAMESE", "CHINESE", "HORTONS", "DRUGS",
-        "SUBWAY", "POPEYES", "CHIPOTLE", "WENDYS", "DOMINOS",
-        "CANNABIS", "DISPENSARY", "WINERY", "DISTILLERY", "NOODE", "EATERY", "DINER",
+        "SUSHI",
+        "RAMEN",
+        "PIZZA",
+        "BURGERS",
+        "BURGER",
+        "GRILL",
+        "CAFE",
+        "COFFEE",
+        "BAKERY",
+        "KITCHEN",
+        "BISTRO",
+        "THAI",
+        "PHO",
+        "CURRY",
+        "SHAWARMA",
+        "DONAIR",
+        "TACOS",
+        "TACO",
+        "POKE",
+        "NOODLES",
+        "NOODLE",
+        "DUMPLINGS",
+        "DUMPLING",
+        "EXPRESS",
+        "HOUSE",
+        "PALACE",
+        "GARDEN",
+        "MARKET",
+        "MART",
+        "FOODS",
+        "LIQUOR",
+        "STORE",
+        "SHOP",
+        "DELI",
+        "SUBS",
+        "WOK",
+        "BBQ",
+        "KEBAB",
+        "FALAFEL",
+        "CHICKEN",
+        "PASTA",
+        "BOBA",
+        "DONUTS",
+        "BAGELS",
+        "BAGEL",
+        "BREAD",
+        "CAKE",
+        "GELATO",
+        "CREAMERY",
+        "STEAKHOUSE",
+        "STEAK",
+        "SEAFOOD",
+        "WINGS",
+        "HOTPOT",
+        "IZAKAYA",
+        "TERIYAKI",
+        "TEMPURA",
+        "GYOZA",
+        "UDON",
+        "SOBA",
+        "BENTO",
+        "BOWLS",
+        "BOWL",
+        "SALAD",
+        "WRAPS",
+        "JUICE",
+        "SMOOTHIE",
+        "ROASTERY",
+        "ROASTERS",
+        "BREWERY",
+        "TAPROOM",
+        "PANTRY",
+        "TABLE",
+        "DRAGON",
+        "GOLDEN",
+        "ROYAL",
+        "FRESH",
+        "TOKYO",
+        "OSAKA",
+        "KYOTO",
+        "SAIGON",
+        "BANGKOK",
+        "SEOUL",
+        "TAIPEI",
+        "BEIJING",
+        "SZECHUAN",
+        "BOMBAY",
+        "DELHI",
+        "GREEK",
+        "ITALIAN",
+        "MEXICAN",
+        "KOREAN",
+        "JAPANESE",
+        "VIETNAMESE",
+        "CHINESE",
+        "HORTONS",
+        "DRUGS",
+        "SUBWAY",
+        "POPEYES",
+        "CHIPOTLE",
+        "WENDYS",
+        "DOMINOS",
+        "CANNABIS",
+        "DISPENSARY",
+        "WINERY",
+        "DISTILLERY",
+        "NOODE",
+        "EATERY",
+        "DINER",
     ];
-    words.sort_by(|a, b| b.len().cmp(&a.len()));
+    words.sort_by_key(|a| std::cmp::Reverse(a.len()));
     words
 });
 
 static UNSPLIT_WHOLE_WORDS: Lazy<HashSet<&'static str>> = Lazy::new(|| {
     [
-        "STARBUCKS", "SHAWARMA", "JERUSALEM", "MCDONALDS", "MCDONALD", "CHIPOTLE",
-        "POPEYES", "SUBWAY", "DOMINOS", "WALMART", "COSTCO", "SHOPPERS", "LOBLAWS",
-        "SAFEWAY", "FRESHCO", "FORTISBC", "TRANSLINK", "ROGERS", "TELUS", "FIDO",
-        "NETFLIX", "SPOTIFY", "OPENAI", "YOUTUBE", "AMAZON", "DOORDASH",
-        "SKIPTHEDISHES", "INSTACART", "RESTAURANT", "RESTAURANTS", "SUPERMARKET",
-        "WHOLESALE", "PHARMACY", "LIQUOR", "CHICKEN", "STEAKHOUSE", "CREAMERY",
-        "PHOENIX", "BOWLING", "DELICIOUS", "THAILAND", "PANCAKE", "CUPCAKE",
-        "CHEESECAKE", "HOTDOG", "POPCORN", "PETSMART", "KMART",
-        "CANNABIS", "DISPENSARY", "WINERY", "DISTILLERY", "EATERY",
+        "STARBUCKS",
+        "SHAWARMA",
+        "JERUSALEM",
+        "MCDONALDS",
+        "MCDONALD",
+        "CHIPOTLE",
+        "POPEYES",
+        "SUBWAY",
+        "DOMINOS",
+        "WALMART",
+        "COSTCO",
+        "SHOPPERS",
+        "LOBLAWS",
+        "SAFEWAY",
+        "FRESHCO",
+        "FORTISBC",
+        "TRANSLINK",
+        "ROGERS",
+        "TELUS",
+        "FIDO",
+        "NETFLIX",
+        "SPOTIFY",
+        "OPENAI",
+        "YOUTUBE",
+        "AMAZON",
+        "DOORDASH",
+        "SKIPTHEDISHES",
+        "INSTACART",
+        "RESTAURANT",
+        "RESTAURANTS",
+        "SUPERMARKET",
+        "WHOLESALE",
+        "PHARMACY",
+        "LIQUOR",
+        "CHICKEN",
+        "STEAKHOUSE",
+        "CREAMERY",
+        "PHOENIX",
+        "BOWLING",
+        "DELICIOUS",
+        "THAILAND",
+        "PANCAKE",
+        "CUPCAKE",
+        "CHEESECAKE",
+        "HOTDOG",
+        "POPCORN",
+        "PETSMART",
+        "KMART",
+        "CANNABIS",
+        "DISPENSARY",
+        "WINERY",
+        "DISTILLERY",
+        "EATERY",
     ]
     .into_iter()
     .collect()
@@ -339,13 +491,12 @@ fn messiness_score(s: &str) -> usize {
         .chars()
         .filter(|c| !c.is_alphanumeric() && !" '-&/.".contains(*c))
         .count();
-    let url_like = if s.to_ascii_lowercase().contains(".com")
-        || s.to_ascii_lowercase().contains("http")
-    {
-        3
-    } else {
-        0
-    };
+    let url_like =
+        if s.to_ascii_lowercase().contains(".com") || s.to_ascii_lowercase().contains("http") {
+            3
+        } else {
+            0
+        };
     digits + weird * 2 + url_like
 }
 
@@ -433,7 +584,7 @@ fn strip_processor_prefixes(s: &str) -> String {
         if upper.starts_with("DD *") || upper.starts_with("DD*") || upper.starts_with("DD DOORDASH")
         {
             let offset = if upper.starts_with("DD *") { 4 } else { 3 };
-            let rest = cur[offset..].trim_start_matches(|c: char| c == ' ' || c == '*');
+            let rest = cur[offset..].trim_start_matches([' ', '*']);
             if !rest.is_empty() {
                 cur = rest.to_string();
                 continue;
@@ -454,9 +605,7 @@ fn strip_processor_prefixes(s: &str) -> String {
                         continue;
                     }
                 }
-                let trimmed = rest.trim_start_matches(|c: char| {
-                    c == ' ' || c == '-' || c == '*' || c == ':'
-                });
+                let trimmed = rest.trim_start_matches([' ', '-', '*', ':']);
                 if !trimmed.is_empty() {
                     cur = trimmed.to_string();
                     matched = true;
@@ -582,9 +731,7 @@ fn strip_trailing_word(s: &str, word: &str) -> Option<String> {
         let split_at = trimmed.len() - word.len();
         let prev = trimmed[..split_at].chars().last()?;
         if !prev.is_alphanumeric() {
-            let prefix = trimmed[..split_at]
-                .trim_end_matches(|c: char| c == ' ' || c == ',' || c == '-')
-                .trim();
+            let prefix = trimmed[..split_at].trim_end_matches([' ', ',', '-']).trim();
             if !prefix.is_empty() {
                 return Some(prefix.to_string());
             }
@@ -672,12 +819,15 @@ fn try_canonical_brand(s: &str) -> Option<String> {
     if compact == "UBER EATS" || compact == "UBEREATS" {
         return Some("Uber Eats".to_string());
     }
-    if compact.starts_with("UBER EATS ") {
-        let rest = compact["UBER EATS ".len()..].trim();
+    if let Some(stripped) = compact.strip_prefix("UBER EATS ") {
+        let rest = stripped.trim();
         if rest.is_empty() || matches!(rest, "CA" | "CANADA" | "PENDING") {
             return Some("Uber Eats".to_string());
         }
-        return Some(format!("Uber Eats / {}", title_case_phrase(&split_concatenated_phrase(rest))));
+        return Some(format!(
+            "Uber Eats / {}",
+            title_case_phrase(&split_concatenated_phrase(rest))
+        ));
     }
     if compact == "MCDONALD'S" || compact == "MCDONALDS" {
         return Some("McDonald's".to_string());
@@ -770,7 +920,8 @@ fn split_concatenated_token(tok: &str) -> String {
                 return format!("{} {}", left_split, &tok[split_idx..]);
             }
         }
-        if dict_word.len() >= 5 && upper.starts_with(dict_word) && upper.len() > dict_word.len() + 2 {
+        if dict_word.len() >= 5 && upper.starts_with(dict_word) && upper.len() > dict_word.len() + 2
+        {
             let split_idx = dict_word.len();
             let right = &tok[split_idx..];
             if has_vowel(right) {
@@ -1023,7 +1174,10 @@ mod tests {
 
     #[test]
     fn merchant_hint_and_idempotency() {
-        let cleaned = clean_description("POS PURCHASE STARBUCKS #9988 VANCOUVER BC", Some("STARBUCKS #12"));
+        let cleaned = clean_description(
+            "POS PURCHASE STARBUCKS #9988 VANCOUVER BC",
+            Some("STARBUCKS #12"),
+        );
         assert_eq!(cleaned.clean_description, "Starbucks");
         assert_eq!(cleaned.canonical_merchant, "Starbucks");
 

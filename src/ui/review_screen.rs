@@ -313,7 +313,9 @@ pub fn sort_review_groups(groups: &mut [ReviewGroup], order: ReviewSortOrder) {
             .cmp(&a.abs_total_cents)
             .then_with(|| b.txn_count.cmp(&a.txn_count))
             .then_with(|| cmp_label(a, b)),
-        ReviewSortOrder::Alphabetical => cmp_label(a, b).then_with(|| b.txn_count.cmp(&a.txn_count)),
+        ReviewSortOrder::Alphabetical => {
+            cmp_label(a, b).then_with(|| b.txn_count.cmp(&a.txn_count))
+        }
     });
 }
 
@@ -348,15 +350,8 @@ pub fn filter_review_groups(
                 let matches_label = g.merchant_label.to_lowercase().contains(&query);
                 let matches_reason = g.reason.to_lowercase().contains(&query);
                 let matches_item = g.items.iter().any(|item| {
-                    item.txn
-                        .raw_description
-                        .to_lowercase()
-                        .contains(&query)
-                        || item
-                            .txn
-                            .clean_description
-                            .to_lowercase()
-                            .contains(&query)
+                    item.txn.raw_description.to_lowercase().contains(&query)
+                        || item.txn.clean_description.to_lowercase().contains(&query)
                 });
                 if !(matches_label || matches_reason || matches_item) {
                     return false;
@@ -540,8 +535,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             reset_state.search.clear();
             reset_state.hide_unidentified = false;
             reset_state.reason_filter = ReviewReasonFilter::All;
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(state_id, reset_state));
+            ui.ctx().data_mut(|d| d.insert_temp(state_id, reset_state));
         }
     });
     ui.add_space(6.0);
@@ -706,7 +700,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                         {
                                             has_match = true;
                                             if ui.selectable_value(selected_cat, Some(c.id), lbl).clicked() {
-                                                ui.close_menu();
+                                                ui.close();
                                             }
                                         }
                                     }
@@ -722,7 +716,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                             },
                                             merchant_label: group.merchant_label.clone(),
                                         });
-                                        ui.close_menu();
+                                        ui.close();
                                     }
                                 });
 
@@ -786,16 +780,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     // Execute queued classification action
     if let Some(action) = pending_action {
         match action {
-            ReviewAction::CreateCategory { name, kind, merchant_label } => {
-                match app.db.create_category(None, &name, kind) {
-                    Ok(id) => {
-                        app.review_selected_cats.insert(merchant_label, Some(id));
-                        app.set_toast(format!("Created category \"{name}\""), false);
-                        app.mark_dirty();
-                    }
-                    Err(error) => app.set_toast(format!("Could not create category: {error}"), true),
+            ReviewAction::CreateCategory {
+                name,
+                kind,
+                merchant_label,
+            } => match app.db.create_category(None, &name, kind) {
+                Ok(id) => {
+                    app.review_selected_cats.insert(merchant_label, Some(id));
+                    app.set_toast(format!("Created category \"{name}\""), false);
+                    app.mark_dirty();
                 }
-            }
+                Err(error) => app.set_toast(format!("Could not create category: {error}"), true),
+            },
             ReviewAction::AcceptAndTeach {
                 txn_ids,
                 cat_id,
@@ -979,6 +975,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_txn_view(
         id: i64,
         date: &str,
@@ -1056,7 +1053,10 @@ mod tests {
 
     #[test]
     fn generic_pos_and_bank_prefixes_are_classified_as_unidentified() {
-        assert!(is_unidentified_group(None, "POS PURCHASE OP48213 VANCOUVER"));
+        assert!(is_unidentified_group(
+            None,
+            "POS PURCHASE OP48213 VANCOUVER"
+        ));
         assert!(is_unidentified_group(
             Some(5),
             "POS PURCHASE OP48213 VANCOUVER"
@@ -1066,10 +1066,7 @@ mod tests {
             "INTERAC PURCHASE 891234 TORONTO"
         ));
         assert!(is_unidentified_group(None, "Interac POS 112233"));
-        assert!(is_unidentified_group(
-            Some(9),
-            "DEBIT CARD PURCHASE #4210"
-        ));
+        assert!(is_unidentified_group(Some(9), "DEBIT CARD PURCHASE #4210"));
         assert!(is_unidentified_group(None, "Debit Purchase 99182"));
         assert!(is_unidentified_group(
             Some(12),
@@ -1199,12 +1196,8 @@ mod tests {
         assert_eq!(groups.len(), 2);
 
         // Hide unidentified leaves only Noodle House
-        let identified_only = filter_review_groups(
-            groups.clone(),
-            "",
-            true,
-            ReviewReasonFilter::All,
-        );
+        let identified_only =
+            filter_review_groups(groups.clone(), "", true, ReviewReasonFilter::All);
         assert_eq!(identified_only.len(), 1);
         assert_eq!(identified_only[0].merchant_label, "Noodle House");
         assert_eq!(identified_only[0].txn_count, 2);
@@ -1212,22 +1205,14 @@ mod tests {
         assert_eq!(identified_only[0].items[0].txn.id, 2); // newest first
 
         // Filter by Uncategorized leaves only POS Purchase
-        let uncat_only = filter_review_groups(
-            groups.clone(),
-            "",
-            false,
-            ReviewReasonFilter::Uncategorized,
-        );
+        let uncat_only =
+            filter_review_groups(groups.clone(), "", false, ReviewReasonFilter::Uncategorized);
         assert_eq!(uncat_only.len(), 1);
         assert_eq!(uncat_only[0].merchant_label, "POS Purchase");
 
         // Filter by LowConfidence leaves only Noodle House
-        let low_conf_only = filter_review_groups(
-            groups.clone(),
-            "",
-            false,
-            ReviewReasonFilter::LowConfidence,
-        );
+        let low_conf_only =
+            filter_review_groups(groups.clone(), "", false, ReviewReasonFilter::LowConfidence);
         assert_eq!(low_conf_only.len(), 1);
         assert_eq!(low_conf_only[0].merchant_label, "Noodle House");
 

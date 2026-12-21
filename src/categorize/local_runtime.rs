@@ -112,8 +112,9 @@ pub struct LlamaRuntimeStatus {
 
 /// Strictly enforce loopback-only URLs (`127.0.0.1`, `localhost`, `[::1]`) for managed `llama-server`.
 pub fn validate_loopback_only_url(url_str: &str) -> Result<Url> {
-    let parsed = Url::parse(url_str)
-        .map_err(|e| FinanceError::Security(format!("Invalid llama-server URL '{}': {}", url_str, e)))?;
+    let parsed = Url::parse(url_str).map_err(|e| {
+        FinanceError::Security(format!("Invalid llama-server URL '{}': {}", url_str, e))
+    })?;
 
     match parsed.scheme() {
         "http" | "https" => {}
@@ -130,7 +131,10 @@ pub fn validate_loopback_only_url(url_str: &str) -> Result<Url> {
         .ok_or_else(|| FinanceError::Security("Managed llama-server URL missing host".into()))?;
     let is_loopback = if host.eq_ignore_ascii_case("localhost") {
         true
-    } else if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() {
+    } else if let Ok(ip) = host
+        .trim_matches(|c| c == '[' || c == ']')
+        .parse::<IpAddr>()
+    {
         ip.is_loopback()
     } else {
         false
@@ -647,7 +651,10 @@ impl LlamaOpenAiClient {
         let validated = validate_loopback_only_url(base_url)?;
         let normalized = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).redirects(0).build();
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .build();
         Ok(Self {
             base_url: normalized,
             model_name: model_name.unwrap_or_else(|| "local-gguf".to_string()),
@@ -743,8 +750,7 @@ impl LlamaOpenAiClient {
         }
 
         let system_prompt = build_classify_system_prompt();
-        let user_payload =
-            build_classify_user_payload(items, categories, examples, corrections)?;
+        let user_payload = build_classify_user_payload(items, categories, examples, corrections)?;
         let schema = build_classify_json_schema(categories);
         let chat_url = format!("{}/v1/chat/completions", self.base_url);
 
@@ -1024,6 +1030,10 @@ mod tests {
         let err = mgr.start(&cfg).unwrap_err().to_string();
         assert!(err.contains("already in use"), "{}", err);
         assert!(!mgr.is_running());
-        assert!(mgr.status(&cfg).last_error.unwrap().contains("already in use"));
+        assert!(mgr
+            .status(&cfg)
+            .last_error
+            .unwrap()
+            .contains("already in use"));
     }
 }

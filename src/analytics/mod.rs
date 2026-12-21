@@ -13,7 +13,9 @@ pub use insights::{
     compute_budget_status, compute_insights, compute_month_pace, suggest_budgets, BudgetState,
     BudgetStatus, BudgetSuggestion, Insight, InsightDrill, InsightKind, MonthPace,
 };
-pub use networth::{compute_liquid_assets_cents, compute_net_worth, NetWorthPoint, NetWorthSummary};
+pub use networth::{
+    compute_liquid_assets_cents, compute_net_worth, NetWorthPoint, NetWorthSummary,
+};
 pub use recurring::{detect_recurring, RecurringCharge, RecurringClass};
 pub use spending::{
     compute_month_bridge, compute_spending_breakdown, CategoryRanking, MerchantRanking,

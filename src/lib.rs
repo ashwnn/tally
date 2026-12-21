@@ -42,14 +42,9 @@ pub fn import_and_categorize_file(
 ) -> Result<FullImportResult> {
     let outcome = import_file(db, config, key, path, forced_parser, forced_account_id)?;
     let cascade = match &outcome {
-        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => {
-            Some(run_categorization_cascade(
-                db,
-                config,
-                Some(&summary.inserted_txn_ids),
-                use_ollama,
-            )?)
-        }
+        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => Some(
+            run_categorization_cascade(db, config, Some(&summary.inserted_txn_ids), use_ollama)?,
+        ),
         _ => None,
     };
     Ok(FullImportResult { outcome, cascade })
@@ -77,14 +72,9 @@ pub fn import_and_categorize_bytes(
         forced_account_id,
     )?;
     let cascade = match &outcome {
-        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => {
-            Some(run_categorization_cascade(
-                db,
-                config,
-                Some(&summary.inserted_txn_ids),
-                use_ollama,
-            )?)
-        }
+        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => Some(
+            run_categorization_cascade(db, config, Some(&summary.inserted_txn_ids), use_ollama)?,
+        ),
         _ => None,
     };
     Ok(FullImportResult { outcome, cascade })
@@ -392,15 +382,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         ];
 
         let mut events: Vec<BatchImportEvent> = Vec::new();
-        let summary = import_and_categorize_batch(
-            &db,
-            &cfg,
-            None,
-            &requests,
-            false,
-            None,
-            |ev| events.push(ev),
-        )
+        let summary = import_and_categorize_batch(&db, &cfg, None, &requests, false, None, |ev| {
+            events.push(ev)
+        })
         .unwrap();
 
         assert_eq!(summary.total_files, 6);
@@ -461,7 +445,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         ));
 
         // Verify DB state: 4 transfer legs linked + Starbucks categorized by built-in rule.
-        let txns = db.query_transactions(&TransactionFilter::default()).unwrap();
+        let txns = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
         assert_eq!(txns.len(), 5);
         let linked: Vec<_> = txns
             .iter()

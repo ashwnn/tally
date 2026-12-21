@@ -118,7 +118,8 @@ impl MasterKey {
                     Ok(mut file) => {
                         use std::io::Write;
                         let hex = Zeroizing::new(key.to_hex());
-                        if let Err(e) = file.write_all(hex.as_bytes()).and_then(|_| file.sync_all()) {
+                        if let Err(e) = file.write_all(hex.as_bytes()).and_then(|_| file.sync_all())
+                        {
                             drop(file);
                             let _ = fs::remove_file(&keyfile);
                             return Err(e.into());
@@ -253,9 +254,9 @@ pub fn decrypt_with_passphrase(passphrase: &str, blob: &[u8]) -> Result<Vec<u8>>
     let key = MasterKey::derive_from_passphrase(passphrase, &salt)?;
     let cipher = ChaCha20Poly1305::new(key.as_bytes().into());
     let nonce = Nonce::from_slice(&blob[nonce_start..ct_start]);
-    cipher
-        .decrypt(nonce, &blob[ct_start..])
-        .map_err(|_| FinanceError::Crypto("Decryption failed (wrong passphrase or corrupted backup)".into()))
+    cipher.decrypt(nonce, &blob[ct_start..]).map_err(|_| {
+        FinanceError::Crypto("Decryption failed (wrong passphrase or corrupted backup)".into())
+    })
 }
 
 /// Encrypt and archive a source statement file under `archive_dir/<sha256>.enc`.
@@ -336,7 +337,10 @@ mod tests {
         let enc = encrypt_bytes(&key, b"legacy compatibility check").unwrap();
         assert_eq!(&enc[..8], b"LFMENC01");
         assert_eq!(KEYRING_SERVICE, "ca.tally.Tally");
-        assert_eq!(LEGACY_KEYRING_SERVICE, "ca.localfinance.LocalFinanceManager");
+        assert_eq!(
+            LEGACY_KEYRING_SERVICE,
+            "ca.localfinance.LocalFinanceManager"
+        );
     }
 
     #[test]

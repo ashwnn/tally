@@ -212,7 +212,8 @@ pub fn handle_mcp_request(db: &Database, config: &AppConfig, req: &Value) -> Opt
     };
 
     // Notifications carry no `id` and expect no response.
-    if method == "notifications/initialized" || (id.is_none() && method.starts_with("notifications/"))
+    if method == "notifications/initialized"
+        || (id.is_none() && method.starts_with("notifications/"))
     {
         return None;
     }
@@ -264,8 +265,8 @@ pub fn handle_mcp_request(db: &Database, config: &AppConfig, req: &Value) -> Opt
 
             let result_payload = match call_tool(db, config, tool_name, &args) {
                 Ok(val) => {
-                    let pretty = serde_json::to_string_pretty(&val)
-                        .unwrap_or_else(|_| val.to_string());
+                    let pretty =
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
                     json!({
                         "content": [{ "type": "text", "text": pretty }],
                         "isError": false
@@ -291,8 +292,8 @@ pub fn handle_mcp_request(db: &Database, config: &AppConfig, req: &Value) -> Opt
             };
             match read_resource(db, config, uri) {
                 Ok(Some(val)) => {
-                    let pretty = serde_json::to_string_pretty(&val)
-                        .unwrap_or_else(|_| val.to_string());
+                    let pretty =
+                        serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string());
                     Some(jsonrpc_ok(
                         req_id,
                         json!({
@@ -800,8 +801,7 @@ fn tool_get_recurring_and_anomalies(
     }
 
     let recurring = detect_recurring(db).map_err(|e| e.to_string())?;
-    let anomalies =
-        detect_anomalies(db, anomaly_threshold_cents).map_err(|e| e.to_string())?;
+    let anomalies = detect_anomalies(db, anomaly_threshold_cents).map_err(|e| e.to_string())?;
 
     Ok(json!({
         "anomaly_threshold_cents": anomaly_threshold_cents,
@@ -1341,10 +1341,7 @@ mod tests {
         let tools = resp["result"]["tools"].as_array().expect("tools array");
         assert_eq!(tools.len(), 11);
 
-        let names: Vec<&str> = tools
-            .iter()
-            .filter_map(|t| t["name"].as_str())
-            .collect();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for expected in [
             "get_spending_summary",
             "query_transactions",
@@ -1372,7 +1369,10 @@ mod tests {
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let dining = db
             .find_category_by_path("Food > Restaurants")
             .unwrap()
@@ -1706,10 +1706,18 @@ mod tests {
         assert_eq!(payload["ai_config"]["llama_port"], 11435);
         assert_eq!(payload["learning_examples_count"], 1);
         assert_eq!(
-            payload["recent_learning_examples"].as_array().unwrap().len(),
+            payload["recent_learning_examples"]
+                .as_array()
+                .unwrap()
+                .len(),
             1
         );
-        assert!(payload["in_app_micro_model"]["vocab_size"].as_u64().unwrap() > 0);
+        assert!(
+            payload["in_app_micro_model"]["vocab_size"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
         assert_eq!(payload["in_app_micro_model"]["learning_examples_used"], 1);
         assert!(payload["llama_runtime"]["endpoint"].is_string());
     }
@@ -1819,8 +1827,14 @@ mod tests {
         for (name, args) in [
             ("get_burn_and_cashflow", json!({ "months": 0 })),
             ("get_burn_and_cashflow", json!({ "months": 100000 })),
-            ("get_spending_summary", json!({ "start_date": "+262142-12-31", "days": 3650 })),
-            ("get_spending_summary", json!({ "end_date": "-262143-01-01", "days": 3650 })),
+            (
+                "get_spending_summary",
+                json!({ "start_date": "+262142-12-31", "days": 3650 }),
+            ),
+            (
+                "get_spending_summary",
+                json!({ "end_date": "-262143-01-01", "days": 3650 }),
+            ),
         ] {
             let req = json!({
                 "jsonrpc": "2.0",
@@ -1876,7 +1890,13 @@ mod tests {
     fn mcp_query_accounts_categories_burn_networth_recurring_and_categorize_tools() {
         let (db, cfg, _tmp) = setup_test_env();
         let acc = db
-            .upsert_account("RBC", AccountType::Chequing, "4321", Some("Main Chequing"), "CAD")
+            .upsert_account(
+                "RBC",
+                AccountType::Chequing,
+                "4321",
+                Some("Main Chequing"),
+                "CAD",
+            )
             .unwrap();
         db.record_balance_snapshot(
             Some(acc.id),
@@ -1889,7 +1909,10 @@ mod tests {
         )
         .unwrap();
 
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let payroll = db
             .find_category_by_path("Income > Payroll & Salary")
             .unwrap()
@@ -2040,7 +2063,7 @@ mod tests {
         let (rec_val, rec_err) = parse_tool_text_json(&rec_resp);
         assert!(!rec_err);
         assert!(rec_val["recurring"].is_array());
-        assert!(rec_val["anomalies"].as_array().unwrap().len() >= 1);
+        assert!(!rec_val["anomalies"].as_array().unwrap().is_empty());
 
         // run_categorization (with use_llm: false so deterministic + micro-model runs fast offline)
         let cat_run_resp = handle_mcp_request(

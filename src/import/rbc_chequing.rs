@@ -1,6 +1,8 @@
 use super::pdf::PdfDocumentData;
 use crate::error::Result;
-use crate::import::rbc_savings::{detect_rbc_deposit, parse_rbc_deposit_statement, score_rbc_deposit};
+use crate::import::rbc_savings::{
+    detect_rbc_deposit, parse_rbc_deposit_statement, score_rbc_deposit,
+};
 use crate::import::{ParserInput, StatementParser, StatementResult};
 use crate::models::AccountType;
 
@@ -28,7 +30,13 @@ impl StatementParser for RbcChequingParser {
     }
 
     fn parse_pdf(&self, input: &ParserInput, doc: &PdfDocumentData) -> Result<StatementResult> {
-        parse_rbc_deposit_statement(self.name(), self.version(), input, doc, AccountType::Chequing)
+        parse_rbc_deposit_statement(
+            self.name(),
+            self.version(),
+            input,
+            doc,
+            AccountType::Chequing,
+        )
     }
 }
 

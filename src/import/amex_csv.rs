@@ -11,9 +11,11 @@ use std::collections::HashMap;
 
 pub struct AmexCsvParser;
 
-static LAST4_EXPLICIT_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)(?:^|[^a-z])(?:x+|[*•]+|card|acct|account|last4)[-_ ]*([0-9]{4,5})\b").unwrap());
-static LAST4_TRAIL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?:^|[^0-9])([0-9]{4,5})(?:[^0-9]|$)").unwrap());
+static LAST4_EXPLICIT_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"(?i)(?:^|[^a-z])(?:x+|[*•]+|card|acct|account|last4)[-_ ]*([0-9]{4,5})\b").unwrap()
+});
+static LAST4_TRAIL_RE: Lazy<Regex> =
+    Lazy::new(|| Regex::new(r"(?:^|[^0-9])([0-9]{4,5})(?:[^0-9]|$)").unwrap());
 static DATE_STAMP_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"\b(?:19|20)[0-9]{2}[-_][0-9]{2}(?:[-_][0-9]{2})?\b").unwrap());
 static FX_RE: Lazy<Regex> = Lazy::new(|| {
@@ -123,7 +125,9 @@ impl StatementParser for AmexCsvParser {
             let rec = rec_res?;
 
             let get_field = |idx: usize| -> String {
-                rec.get(idx).map(|s| s.trim().to_string()).unwrap_or_default()
+                rec.get(idx)
+                    .map(|s| s.trim().to_string())
+                    .unwrap_or_default()
             };
             let get_opt = |idx: Option<usize>| -> Option<String> {
                 idx.and_then(|i| rec.get(i))
@@ -177,10 +181,8 @@ impl StatementParser for AmexCsvParser {
                 .filter(|r| !r.is_empty());
 
             let additional_info = get_opt(add_info_col);
-            let (fx_amount, fx_currency) = parse_fx_field(
-                get_opt(fx_col).as_deref(),
-                additional_info.as_deref(),
-            );
+            let (fx_amount, fx_currency) =
+                parse_fx_field(get_opt(fx_col).as_deref(), additional_info.as_deref());
 
             let merchant_hint = get_opt(merchant_col).map(|m| collapse_whitespace(&m));
             let (merchant_city, merchant_province) =
@@ -195,7 +197,10 @@ impl StatementParser for AmexCsvParser {
             }
             if input.keep_full_addresses {
                 if let Some(addr) = get_opt(address_col).map(|a| collapse_whitespace(&a)) {
-                    if !raw_description.to_lowercase().contains(&addr.to_lowercase()) {
+                    if !raw_description
+                        .to_lowercase()
+                        .contains(&addr.to_lowercase())
+                    {
                         raw_description = format!("{} | {}", raw_description, addr);
                     }
                 }
@@ -395,7 +400,9 @@ fn extract_amex_last4_from_filename(filename: &str) -> String {
     // Remove YYYY-MM-DD / YYYY-MM date stamps before scanning generic digit groups
     let without_dates = DATE_STAMP_RE.replace_all(stem, " ");
     for caps in LAST4_TRAIL_RE.captures_iter(&without_dates) {
-        let Some(m) = caps.get(1) else { continue; };
+        let Some(m) = caps.get(1) else {
+            continue;
+        };
         let digits = m.as_str();
         if digits.len() == 4 {
             if let Ok(year_like) = digits.parse::<u32>() {
@@ -425,7 +432,8 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
     #[test]
     fn parses_multiline_amex_csv_and_preserves_distinct_reference_repeats() {
         let parser = AmexCsvParser;
-        let input = ParserInput::from_bytes("amex_cobalt_41008.csv", SAMPLE_AMEX_CSV.as_bytes().to_vec());
+        let input =
+            ParserInput::from_bytes("amex_cobalt_41008.csv", SAMPLE_AMEX_CSV.as_bytes().to_vec());
         assert!(parser.detect(&input) >= 0.95);
 
         let res = parser.parse(&input).unwrap();
@@ -465,7 +473,8 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
     #[test]
     fn keeps_address_only_when_keep_full_addresses_is_true() {
         let parser = AmexCsvParser;
-        let mut input = ParserInput::from_bytes("activity.csv", SAMPLE_AMEX_CSV.as_bytes().to_vec());
+        let mut input =
+            ParserInput::from_bytes("activity.csv", SAMPLE_AMEX_CSV.as_bytes().to_vec());
         input.keep_full_addresses = true;
 
         let res = parser.parse(&input).unwrap();
@@ -488,10 +497,19 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
     #[test]
     fn last4_from_filename_ignores_years_and_non_ascii_digits() {
         assert_eq!(extract_amex_last4_from_filename("amex 2025.csv"), "AMEX");
-        assert_eq!(extract_amex_last4_from_filename("amex-2025-07-01.csv"), "AMEX");
-        assert_eq!(extract_amex_last4_from_filename("amex_x1008_2025-07.csv"), "1008");
+        assert_eq!(
+            extract_amex_last4_from_filename("amex-2025-07-01.csv"),
+            "AMEX"
+        );
+        assert_eq!(
+            extract_amex_last4_from_filename("amex_x1008_2025-07.csv"),
+            "1008"
+        );
         assert_eq!(extract_amex_last4_from_filename("XXXX-41008.csv"), "1008");
-        assert_eq!(extract_amex_last4_from_filename("activity_card-2024.csv"), "2024");
+        assert_eq!(
+            extract_amex_last4_from_filename("activity_card-2024.csv"),
+            "2024"
+        );
         assert_eq!(
             extract_amex_last4_from_filename("card_\u{967}\u{968}\u{969}\u{96A}.csv"),
             "AMEX"

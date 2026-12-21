@@ -221,9 +221,9 @@ pub fn detect_recurring(db: &Database) -> Result<Vec<RecurringCharge>> {
         let estimated_annual_cents = avg_amount_cents * spec.annual_multiplier;
         let last = samples.last().unwrap();
         // The account kept receiving statements for two full cycles without another charge.
-        let lapsed = latest_by_account.get(&last.account_id).is_some_and(|&latest| {
-            (latest - last.date).num_days() as f64 > spec.max_days * 2.0
-        });
+        let lapsed = latest_by_account
+            .get(&last.account_id)
+            .is_some_and(|&latest| (latest - last.date).num_days() as f64 > spec.max_days * 2.0);
         if lapsed {
             continue;
         }
@@ -284,8 +284,7 @@ pub fn detect_recurring(db: &Database) -> Result<Vec<RecurringCharge>> {
             estimated_annual_cents,
             first_seen,
             last_seen: last.date,
-            next_expected: last.date
-                + chrono::Duration::days(avg_interval.round() as i64),
+            next_expected: last.date + chrono::Duration::days(avg_interval.round() as i64),
             latest_amount_cents: last.abs_amount_cents,
             previous_amount_cents,
             classification,
@@ -452,22 +451,53 @@ mod tests {
         };
 
         // Fixed $15.99 every month.
-        for (i, m) in ["2025-06", "2025-07", "2025-08", "2025-09"].iter().enumerate() {
-            add(&format!("{m}-10"), -1_599, m_sub.id, subs.id, &format!("sub-{i}"));
+        for (i, m) in ["2025-06", "2025-07", "2025-08", "2025-09"]
+            .iter()
+            .enumerate()
+        {
+            add(
+                &format!("{m}-10"),
+                -1_599,
+                m_sub.id,
+                subs.id,
+                &format!("sub-{i}"),
+            );
         }
         // Grocery run varies by more than 5% (within the detection band).
-        for (i, (m, amt)) in [("2025-06", 8_600), ("2025-07", 9_700), ("2025-08", 9_100), ("2025-09", 9_300)]
-            .iter()
-            .enumerate()
+        for (i, (m, amt)) in [
+            ("2025-06", 8_600),
+            ("2025-07", 9_700),
+            ("2025-08", 9_100),
+            ("2025-09", 9_300),
+        ]
+        .iter()
+        .enumerate()
         {
-            add(&format!("{m}-12"), -*amt, m_grocer.id, groceries.id, &format!("gr-{i}"));
+            add(
+                &format!("{m}-12"),
+                -*amt,
+                m_grocer.id,
+                groceries.id,
+                &format!("gr-{i}"),
+            );
         }
         // Utility bill varies seasonally by more than 5%.
-        for (i, (m, amt)) in [("2025-06", 7_000), ("2025-07", 7_800), ("2025-08", 7_500), ("2025-09", 7_200)]
-            .iter()
-            .enumerate()
+        for (i, (m, amt)) in [
+            ("2025-06", 7_000),
+            ("2025-07", 7_800),
+            ("2025-08", 7_500),
+            ("2025-09", 7_200),
+        ]
+        .iter()
+        .enumerate()
         {
-            add(&format!("{m}-14"), -*amt, m_hydro.id, utilities.id, &format!("hy-{i}"));
+            add(
+                &format!("{m}-14"),
+                -*amt,
+                m_hydro.id,
+                utilities.id,
+                &format!("hy-{i}"),
+            );
         }
 
         let charges = detect_recurring(&db).unwrap();
@@ -477,8 +507,14 @@ mod tests {
                 .find(|c| c.merchant_name == name)
                 .map(|c| c.classification)
         };
-        assert_eq!(class_of("Streamly"), Some(RecurringClass::FixedSubscription));
-        assert_eq!(class_of("Budget Grocer"), Some(RecurringClass::RegularSpending));
+        assert_eq!(
+            class_of("Streamly"),
+            Some(RecurringClass::FixedSubscription)
+        );
+        assert_eq!(
+            class_of("Budget Grocer"),
+            Some(RecurringClass::RegularSpending)
+        );
         assert_eq!(class_of("City Power"), Some(RecurringClass::VariableBill));
     }
 }

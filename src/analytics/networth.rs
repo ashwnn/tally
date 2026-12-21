@@ -46,7 +46,10 @@ pub fn compute_liquid_assets_cents(db: &Database) -> Result<i64> {
 
     let mut total = 0i64;
     for acc in accounts {
-        if !matches!(acc.account_type, AccountType::Chequing | AccountType::Savings) {
+        if !matches!(
+            acc.account_type,
+            AccountType::Chequing | AccountType::Savings
+        ) {
             continue;
         }
         if let Some(&bal) = latest_snap_by_acc.get(&acc.id) {
@@ -92,7 +95,9 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
     let mut first_snap: HashMap<i64, (NaiveDate, i64)> = HashMap::new();
     for snap in &snapshots {
         if let Some(aid) = snap.account_id {
-            first_snap.entry(aid).or_insert((snap.date, snap.balance_cents));
+            first_snap
+                .entry(aid)
+                .or_insert((snap.date, snap.balance_cents));
         }
     }
     let mut pre_snap_txns: HashMap<i64, Vec<(NaiveDate, i64)>> = HashMap::new();
@@ -125,11 +130,17 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
             if let Some(&(snap_date, _)) = first_snap.get(&aid) {
                 if date <= snap_date {
                     all_months.insert(ym);
-                    pre_snap_txns.entry(aid).or_default().push((date, net_delta));
+                    pre_snap_txns
+                        .entry(aid)
+                        .or_default()
+                        .push((date, net_delta));
                 }
             } else {
                 all_months.insert(ym.clone());
-                fallback_deltas.entry(ym).or_default().push((aid, net_delta));
+                fallback_deltas
+                    .entry(ym)
+                    .or_default()
+                    .push((aid, net_delta));
             }
         }
     }
@@ -213,7 +224,11 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
                 else {
                     continue;
                 };
-                let later: i64 = txns.iter().filter(|&&(d, _)| d > m_end).map(|&(_, a)| a).sum();
+                let later: i64 = txns
+                    .iter()
+                    .filter(|&&(d, _)| d > m_end)
+                    .map(|&(_, a)| a)
+                    .sum();
                 if acc.is_asset {
                     assets_cents += snap_bal - later;
                 } else {
@@ -460,10 +475,26 @@ mod tests {
         add(card.id, "2025-01-25", -10_000, "bf3");
         add(card.id, "2025-02-03", -5_000, "bf4");
         let feb = |d| NaiveDate::from_ymd_opt(2025, 2, d).unwrap();
-        db.record_balance_snapshot(Some(chq.id), None, feb(14), 100_000, "statement", None, None)
-            .unwrap();
-        db.record_balance_snapshot(Some(card.id), None, feb(10), 30_000, "statement", None, None)
-            .unwrap();
+        db.record_balance_snapshot(
+            Some(chq.id),
+            None,
+            feb(14),
+            100_000,
+            "statement",
+            None,
+            None,
+        )
+        .unwrap();
+        db.record_balance_snapshot(
+            Some(card.id),
+            None,
+            feb(10),
+            30_000,
+            "statement",
+            None,
+            None,
+        )
+        .unwrap();
 
         let summary = compute_net_worth(&db).unwrap();
         assert_eq!(summary.series.len(), 2);

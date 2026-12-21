@@ -527,10 +527,28 @@ mod tests {
                 1 => -20_000,
                 _ => -50_000,
             };
-            add(card.id, &format!("{}-10", ym), dining_amt, Some(m_dining.id), dining.id);
-            add(card.id, &format!("{}-15", ym), -2_000, Some(m_netflix.id), subs.id);
+            add(
+                card.id,
+                &format!("{}-10", ym),
+                dining_amt,
+                Some(m_dining.id),
+                dining.id,
+            );
+            add(
+                card.id,
+                &format!("{}-15", ym),
+                -2_000,
+                Some(m_netflix.id),
+                subs.id,
+            );
             for day in ["03", "09", "18", "24"] {
-                add(card.id, &format!("{}-{}", ym, day), -700, Some(m_coffee.id), coffee.id);
+                add(
+                    card.id,
+                    &format!("{}-{}", ym, day),
+                    -700,
+                    Some(m_coffee.id),
+                    coffee.id,
+                );
             }
         }
 
@@ -552,12 +570,18 @@ mod tests {
         )
         .unwrap();
 
-        assert!(levers.iter().any(|l| l.kind == LeverKind::CategoryCutToSixMonthLow));
-        assert!(levers.iter().any(|l| l.kind == LeverKind::CategoryPercentCut));
+        assert!(levers
+            .iter()
+            .any(|l| l.kind == LeverKind::CategoryCutToSixMonthLow));
+        assert!(levers
+            .iter()
+            .any(|l| l.kind == LeverKind::CategoryPercentCut));
         assert!(levers.iter().any(|l| l.kind == LeverKind::CancelRecurring));
         assert!(levers.iter().any(|l| l.kind == LeverKind::CapHabitVisits));
         assert!(levers.iter().any(|l| l.kind == LeverKind::RaiseSavingsRate));
-        assert!(levers.iter().any(|l| l.kind == LeverKind::ReturnSensitivity));
+        assert!(levers
+            .iter()
+            .any(|l| l.kind == LeverKind::ReturnSensitivity));
 
         // Positive savings levers should never hurt the goal date, and meaningful ones save >= 1 month
         assert!(levers
@@ -620,8 +644,14 @@ mod tests {
             monthly_contribution_cents: 0,
             assumptions: GoalAssumptions::default(),
         };
-        let levers = compute_levers(&db, &goal, 0, 100_000, NaiveDate::from_ymd_opt(2025, 3, 31).unwrap())
-            .unwrap();
+        let levers = compute_levers(
+            &db,
+            &goal,
+            0,
+            100_000,
+            NaiveDate::from_ymd_opt(2025, 3, 31).unwrap(),
+        )
+        .unwrap();
         let low = levers
             .iter()
             .find(|l| l.kind == LeverKind::CategoryCutToSixMonthLow)

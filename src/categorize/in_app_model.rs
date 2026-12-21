@@ -55,15 +55,82 @@ pub struct InAppMicroModel {
 }
 
 const STOP_WORDS: &[&str] = &[
-    "the", "and", "for", "with", "from", "inc", "ltd", "llc", "corp", "co",
-    "store", "shop", "canada", "can", "usa", "vancouver", "toronto", "burnaby",
-    "surrey", "richmond", "calgary", "edmonton", "montreal", "ottawa", "victoria",
-    "mississauga", "markham", "coquitlam", "langley", "kelowna", "halifax",
-    "winnipeg", "quebec", "bc", "on", "ab", "qc", "sk", "mb", "ns", "nb", "nl",
-    "pe", "ca", "us", "pos", "purchase", "payment", "debit", "credit", "online",
-    "interac", "card", "bill", "services", "service", "downtown", "north",
-    "south", "east", "west", "new", "city", "local", "some", "unknown",
-    "sq", "tst", "sp", "pp", "dd", "ls", "www", "com", "net", "org",
+    "the",
+    "and",
+    "for",
+    "with",
+    "from",
+    "inc",
+    "ltd",
+    "llc",
+    "corp",
+    "co",
+    "store",
+    "shop",
+    "canada",
+    "can",
+    "usa",
+    "vancouver",
+    "toronto",
+    "burnaby",
+    "surrey",
+    "richmond",
+    "calgary",
+    "edmonton",
+    "montreal",
+    "ottawa",
+    "victoria",
+    "mississauga",
+    "markham",
+    "coquitlam",
+    "langley",
+    "kelowna",
+    "halifax",
+    "winnipeg",
+    "quebec",
+    "bc",
+    "on",
+    "ab",
+    "qc",
+    "sk",
+    "mb",
+    "ns",
+    "nb",
+    "nl",
+    "pe",
+    "ca",
+    "us",
+    "pos",
+    "purchase",
+    "payment",
+    "debit",
+    "credit",
+    "online",
+    "interac",
+    "card",
+    "bill",
+    "services",
+    "service",
+    "downtown",
+    "north",
+    "south",
+    "east",
+    "west",
+    "new",
+    "city",
+    "local",
+    "some",
+    "unknown",
+    "sq",
+    "tst",
+    "sp",
+    "pp",
+    "dd",
+    "ls",
+    "www",
+    "com",
+    "net",
+    "org",
 ];
 
 /// Curated Canadian/North American cold-start prior samples covering all 34 default leaf
@@ -77,136 +144,448 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
     ("NOODE HOUSE VANCOUVER", -2150, "Food > Restaurants"),
     ("RAMEN DANBO KITSILANO", -2250, "Food > Restaurants"),
     ("SAIGON PHO VIETNAMESE", -1950, "Food > Restaurants"),
-    ("CACTUS CLUB EARLS BISTRO SUSHI", -5800, "Food > Restaurants"),
+    (
+        "CACTUS CLUB EARLS BISTRO SUSHI",
+        -5800,
+        "Food > Restaurants",
+    ),
     // Food > Fast Food & Delivery
-    ("DOORDASH UBER EATS DELIVERY", -3450, "Food > Fast Food & Delivery"),
-    ("MCDONALD'S A&W BURGER DRIVE THRU", -1150, "Food > Fast Food & Delivery"),
-    ("SKIPTHEDISHES SUBWAY CHIPOTLE", -2280, "Food > Fast Food & Delivery"),
+    (
+        "DOORDASH UBER EATS DELIVERY",
+        -3450,
+        "Food > Fast Food & Delivery",
+    ),
+    (
+        "MCDONALD'S A&W BURGER DRIVE THRU",
+        -1150,
+        "Food > Fast Food & Delivery",
+    ),
+    (
+        "SKIPTHEDISHES SUBWAY CHIPOTLE",
+        -2280,
+        "Food > Fast Food & Delivery",
+    ),
     // Food > Coffee & Cafes
-    ("JJ BEAN COFFEE ROASTERS ESPRESSO", -625, "Food > Coffee & Cafes"),
+    (
+        "JJ BEAN COFFEE ROASTERS ESPRESSO",
+        -625,
+        "Food > Coffee & Cafes",
+    ),
     ("STARBUCKS TIM HORTONS CAFE", -585, "Food > Coffee & Cafes"),
-    ("ARTISAN BAKERY PATISSERIE BOBA TEA", -1240, "Food > Coffee & Cafes"),
+    (
+        "ARTISAN BAKERY PATISSERIE BOBA TEA",
+        -1240,
+        "Food > Coffee & Cafes",
+    ),
     // Housing > Rent & Mortgage
     ("RBC MORTGAGE PAYMENT", -245000, "Housing > Rent & Mortgage"),
-    ("APARTMENTS RENT PAYMENT LANDLORD", -210000, "Housing > Rent & Mortgage"),
-    ("STRATA HOA CONDO RENT LEASE", -48000, "Housing > Rent & Mortgage"),
+    (
+        "APARTMENTS RENT PAYMENT LANDLORD",
+        -210000,
+        "Housing > Rent & Mortgage",
+    ),
+    (
+        "STRATA HOA CONDO RENT LEASE",
+        -48000,
+        "Housing > Rent & Mortgage",
+    ),
     // Housing > Utilities
     ("BC HYDRO ELECTRICITY UTILITY", -8500, "Housing > Utilities"),
     ("FORTISBC NATURAL GAS BILL", -6400, "Housing > Utilities"),
-    ("TORONTO HYDRO WATER SEWER UTILITY", -9200, "Housing > Utilities"),
+    (
+        "TORONTO HYDRO WATER SEWER UTILITY",
+        -9200,
+        "Housing > Utilities",
+    ),
     // Housing > Internet & Phone
-    ("TELUS MOBILITY FIBRE INTERNET", -8900, "Housing > Internet & Phone"),
-    ("ROGERS WIRELESS FIDO MOBILE", -7200, "Housing > Internet & Phone"),
-    ("BELL MOBILITY FREEDOM SHAW INTERNET", -9500, "Housing > Internet & Phone"),
+    (
+        "TELUS MOBILITY FIBRE INTERNET",
+        -8900,
+        "Housing > Internet & Phone",
+    ),
+    (
+        "ROGERS WIRELESS FIDO MOBILE",
+        -7200,
+        "Housing > Internet & Phone",
+    ),
+    (
+        "BELL MOBILITY FREEDOM SHAW INTERNET",
+        -9500,
+        "Housing > Internet & Phone",
+    ),
     // Housing > Insurance
     ("ICBC AUTOPLAN", -18500, "Housing > Insurance"),
-    ("SQUARE ONE TENANT HOME INSURANCE", -4200, "Housing > Insurance"),
-    ("INTACT BELAIRDIRECT AUTO INSURANCE", -15500, "Housing > Insurance"),
+    (
+        "SQUARE ONE TENANT HOME INSURANCE",
+        -4200,
+        "Housing > Insurance",
+    ),
+    (
+        "INTACT BELAIRDIRECT AUTO INSURANCE",
+        -15500,
+        "Housing > Insurance",
+    ),
     // Housing > Home Maintenance
     ("THE HOME DEPOT", -14200, "Housing > Home Maintenance"),
-    ("RONA LOWES HARDWARE LUMBER", -8850, "Housing > Home Maintenance"),
-    ("CANADIAN TIRE PLUMBING PAINT REPAIR", -6400, "Housing > Home Maintenance"),
+    (
+        "RONA LOWES HARDWARE LUMBER",
+        -8850,
+        "Housing > Home Maintenance",
+    ),
+    (
+        "CANADIAN TIRE PLUMBING PAINT REPAIR",
+        -6400,
+        "Housing > Home Maintenance",
+    ),
     // Transportation > Transit
-    ("COMPASS CARD TRANSLINK SKYTRAIN", -10500, "Transportation > Transit"),
-    ("PRESTO GO TRANSIT TTC SUBWAY", -6500, "Transportation > Transit"),
-    ("BC FERRIES STM BUS FERRY PASS", -3850, "Transportation > Transit"),
+    (
+        "COMPASS CARD TRANSLINK SKYTRAIN",
+        -10500,
+        "Transportation > Transit",
+    ),
+    (
+        "PRESTO GO TRANSIT TTC SUBWAY",
+        -6500,
+        "Transportation > Transit",
+    ),
+    (
+        "BC FERRIES STM BUS FERRY PASS",
+        -3850,
+        "Transportation > Transit",
+    ),
     // Transportation > Rideshare
     ("UBER TRIP RIDESHARE", -2480, "Transportation > Rideshare"),
-    ("LYFT RIDE AIRPORT TAXI", -3120, "Transportation > Rideshare"),
-    ("YELLOW CAB TAXI RIDESHARE", -2200, "Transportation > Rideshare"),
+    (
+        "LYFT RIDE AIRPORT TAXI",
+        -3120,
+        "Transportation > Rideshare",
+    ),
+    (
+        "YELLOW CAB TAXI RIDESHARE",
+        -2200,
+        "Transportation > Rideshare",
+    ),
     // Transportation > Gas & Parking
     ("COSTCO GAS", -7850, "Transportation > Gas & Parking"),
-    ("SHELL ESSO CHEVRON PETRO-CANADA FUEL", -6800, "Transportation > Gas & Parking"),
-    ("IMPARK EASYPARK PAYBYPHONE PARKING", -1250, "Transportation > Gas & Parking"),
+    (
+        "SHELL ESSO CHEVRON PETRO-CANADA FUEL",
+        -6800,
+        "Transportation > Gas & Parking",
+    ),
+    (
+        "IMPARK EASYPARK PAYBYPHONE PARKING",
+        -1250,
+        "Transportation > Gas & Parking",
+    ),
     // Transportation > Auto Maintenance
     ("KAL TIRE", -16500, "Transportation > Auto Maintenance"),
-    ("MR LUBE JIFFY LUBE OIL CHANGE", -9800, "Transportation > Auto Maintenance"),
-    ("AUTO REPAIR MECHANIC BRAKE TIRE", -34000, "Transportation > Auto Maintenance"),
+    (
+        "MR LUBE JIFFY LUBE OIL CHANGE",
+        -9800,
+        "Transportation > Auto Maintenance",
+    ),
+    (
+        "AUTO REPAIR MECHANIC BRAKE TIRE",
+        -34000,
+        "Transportation > Auto Maintenance",
+    ),
     // Shopping > General Shopping
-    ("AMAZON AMZN MKTP MARKETPLACE", -5499, "Shopping > General Shopping"),
-    ("COSTCO WHOLESALE WAREHOUSE", -18420, "Shopping > General Shopping"),
-    ("WALMART DOLLARAMA IKEA DEPARTMENT", -6840, "Shopping > General Shopping"),
+    (
+        "AMAZON AMZN MKTP MARKETPLACE",
+        -5499,
+        "Shopping > General Shopping",
+    ),
+    (
+        "COSTCO WHOLESALE WAREHOUSE",
+        -18420,
+        "Shopping > General Shopping",
+    ),
+    (
+        "WALMART DOLLARAMA IKEA DEPARTMENT",
+        -6840,
+        "Shopping > General Shopping",
+    ),
     // Shopping > Clothing
     ("LULULEMON ATHLETICA APPAREL", -12800, "Shopping > Clothing"),
     ("UNIQLO H&M ZARA CLOTHING", -8450, "Shopping > Clothing"),
     ("ARITZIA NIKE FOOTWEAR SHOES", -14500, "Shopping > Clothing"),
     // Shopping > Electronics
-    ("BEST BUY ELECTRONICS COMPUTER", -24999, "Shopping > Electronics"),
-    ("MEMORY EXPRESS CANADA COMPUTERS", -18900, "Shopping > Electronics"),
-    ("APPLE STORE MICROSOFT HARDWARE", -32900, "Shopping > Electronics"),
+    (
+        "BEST BUY ELECTRONICS COMPUTER",
+        -24999,
+        "Shopping > Electronics",
+    ),
+    (
+        "MEMORY EXPRESS CANADA COMPUTERS",
+        -18900,
+        "Shopping > Electronics",
+    ),
+    (
+        "APPLE STORE MICROSOFT HARDWARE",
+        -32900,
+        "Shopping > Electronics",
+    ),
     // Shopping > Personal Care
-    ("SEPHORA COSMETICS SKINCARE", -7450, "Shopping > Personal Care"),
-    ("BARBERSHOP HAIRCUT HAIR SALON", -4500, "Shopping > Personal Care"),
-    ("NORDIK SPA GROOMING MASSAGE", -11500, "Shopping > Personal Care"),
+    (
+        "SEPHORA COSMETICS SKINCARE",
+        -7450,
+        "Shopping > Personal Care",
+    ),
+    (
+        "BARBERSHOP HAIRCUT HAIR SALON",
+        -4500,
+        "Shopping > Personal Care",
+    ),
+    (
+        "NORDIK SPA GROOMING MASSAGE",
+        -11500,
+        "Shopping > Personal Care",
+    ),
     // Health > Pharmacy & Medical
     ("PACIFIC DENTAL", -24500, "Health > Pharmacy & Medical"),
-    ("SHOPPERS DRUG MART REXALL PHARMACY", -3240, "Health > Pharmacy & Medical"),
-    ("PHYSIO OPTOMETRY CHIROPRACTIC CLINIC", -11000, "Health > Pharmacy & Medical"),
+    (
+        "SHOPPERS DRUG MART REXALL PHARMACY",
+        -3240,
+        "Health > Pharmacy & Medical",
+    ),
+    (
+        "PHYSIO OPTOMETRY CHIROPRACTIC CLINIC",
+        -11000,
+        "Health > Pharmacy & Medical",
+    ),
     // Health > Fitness & Wellness
-    ("THE HIVE BOULDERING GYM", -2900, "Health > Fitness & Wellness"),
-    ("GOODLIFE EQUINOX ANYTIME FITNESS", -6800, "Health > Fitness & Wellness"),
-    ("YOGA PILATES CROSSFIT STUDIO", -3500, "Health > Fitness & Wellness"),
+    (
+        "THE HIVE BOULDERING GYM",
+        -2900,
+        "Health > Fitness & Wellness",
+    ),
+    (
+        "GOODLIFE EQUINOX ANYTIME FITNESS",
+        -6800,
+        "Health > Fitness & Wellness",
+    ),
+    (
+        "YOGA PILATES CROSSFIT STUDIO",
+        -3500,
+        "Health > Fitness & Wellness",
+    ),
     // Entertainment > Subscriptions
     ("AMAZON PRIME", -1120, "Entertainment > Subscriptions"),
-    ("NETFLIX SPOTIFY YOUTUBE PREMIUM", -1699, "Entertainment > Subscriptions"),
-    ("OPENAI CHATGPT APPLE ICLOUD UBER ONE", -2800, "Entertainment > Subscriptions"),
+    (
+        "NETFLIX SPOTIFY YOUTUBE PREMIUM",
+        -1699,
+        "Entertainment > Subscriptions",
+    ),
+    (
+        "OPENAI CHATGPT APPLE ICLOUD UBER ONE",
+        -2800,
+        "Entertainment > Subscriptions",
+    ),
     // Entertainment > Events & Recreation
-    ("CINEPLEX ODEON MOVIE CINEMA", -2850, "Entertainment > Events & Recreation"),
-    ("TICKETMASTER CONCERT STUBHUB", -14500, "Entertainment > Events & Recreation"),
-    ("STEAMGAMES PLAYSTATION NINTENDO ARCADE", -5999, "Entertainment > Events & Recreation"),
+    (
+        "CINEPLEX ODEON MOVIE CINEMA",
+        -2850,
+        "Entertainment > Events & Recreation",
+    ),
+    (
+        "TICKETMASTER CONCERT STUBHUB",
+        -14500,
+        "Entertainment > Events & Recreation",
+    ),
+    (
+        "STEAMGAMES PLAYSTATION NINTENDO ARCADE",
+        -5999,
+        "Entertainment > Events & Recreation",
+    ),
     // Entertainment > Alcohol & Cannabis
     ("BC LIQUOR", -4250, "Entertainment > Alcohol & Cannabis"),
     ("BC CANNABIS", -3500, "Entertainment > Alcohol & Cannabis"),
-    ("VALUE BUDS CANABIS", -2800, "Entertainment > Alcohol & Cannabis"),
-    ("LCBO CRAFT BREWING TAPROOM WINE", -3800, "Entertainment > Alcohol & Cannabis"),
+    (
+        "VALUE BUDS CANABIS",
+        -2800,
+        "Entertainment > Alcohol & Cannabis",
+    ),
+    (
+        "LCBO CRAFT BREWING TAPROOM WINE",
+        -3800,
+        "Entertainment > Alcohol & Cannabis",
+    ),
     // Financial > Bank Fees
-    ("MONTHLY ACCOUNT FEE SERVICE CHARGE", -1695, "Financial > Bank Fees"),
-    ("ANNUAL CREDIT CARD MEMBERSHIP FEE", -12000, "Financial > Bank Fees"),
+    (
+        "MONTHLY ACCOUNT FEE SERVICE CHARGE",
+        -1695,
+        "Financial > Bank Fees",
+    ),
+    (
+        "ANNUAL CREDIT CARD MEMBERSHIP FEE",
+        -12000,
+        "Financial > Bank Fees",
+    ),
     ("NSF WIRE ATM BANK FEE", -500, "Financial > Bank Fees"),
     // Financial > Interest & Charges
-    ("PURCHASE INTEREST CHARGE", -3450, "Financial > Interest & Charges"),
-    ("OVERDRAFT INTEREST FINANCE CHARGE", -1820, "Financial > Interest & Charges"),
-    ("CASH ADVANCE INTEREST PENALTY", -2400, "Financial > Interest & Charges"),
+    (
+        "PURCHASE INTEREST CHARGE",
+        -3450,
+        "Financial > Interest & Charges",
+    ),
+    (
+        "OVERDRAFT INTEREST FINANCE CHARGE",
+        -1820,
+        "Financial > Interest & Charges",
+    ),
+    (
+        "CASH ADVANCE INTEREST PENALTY",
+        -2400,
+        "Financial > Interest & Charges",
+    ),
     // Financial > Taxes & Gov
-    ("CRA PERSONAL INCOME TAX", -120000, "Financial > Taxes & Gov"),
-    ("MUNICIPAL PROPERTY TAX ASSESSMENT", -185000, "Financial > Taxes & Gov"),
-    ("PASSPORT DRIVER LICENSE GOVERNMENT", -16000, "Financial > Taxes & Gov"),
+    (
+        "CRA PERSONAL INCOME TAX",
+        -120000,
+        "Financial > Taxes & Gov",
+    ),
+    (
+        "MUNICIPAL PROPERTY TAX ASSESSMENT",
+        -185000,
+        "Financial > Taxes & Gov",
+    ),
+    (
+        "PASSPORT DRIVER LICENSE GOVERNMENT",
+        -16000,
+        "Financial > Taxes & Gov",
+    ),
     // Travel > Flights & Hotels
-    ("AIR CANADA WESTJET PORTER FLIGHT", -48500, "Travel > Flights & Hotels"),
-    ("MARRIOTT HILTON HYATT HOTEL", -32000, "Travel > Flights & Hotels"),
-    ("AIRBNB EXPEDIA BOOKING LODGING", -26500, "Travel > Flights & Hotels"),
+    (
+        "AIR CANADA WESTJET PORTER FLIGHT",
+        -48500,
+        "Travel > Flights & Hotels",
+    ),
+    (
+        "MARRIOTT HILTON HYATT HOTEL",
+        -32000,
+        "Travel > Flights & Hotels",
+    ),
+    (
+        "AIRBNB EXPEDIA BOOKING LODGING",
+        -26500,
+        "Travel > Flights & Hotels",
+    ),
     // Income > Payroll & Salary
-    ("PAYROLL DIRECT DEPOSIT SALARY", 325000, "Income > Payroll & Salary"),
-    ("EMPLOYER PAYCHEQUE WAGES DEPOSIT", 295000, "Income > Payroll & Salary"),
-    ("BIWEEKLY PAYROLL DEPOSIT", 310000, "Income > Payroll & Salary"),
+    (
+        "PAYROLL DIRECT DEPOSIT SALARY",
+        325000,
+        "Income > Payroll & Salary",
+    ),
+    (
+        "EMPLOYER PAYCHEQUE WAGES DEPOSIT",
+        295000,
+        "Income > Payroll & Salary",
+    ),
+    (
+        "BIWEEKLY PAYROLL DEPOSIT",
+        310000,
+        "Income > Payroll & Salary",
+    ),
     // Income > Interest & Dividends
-    ("DEPOSIT INTEREST CREDIT SAVINGS", 4250, "Income > Interest & Dividends"),
-    ("ETF DIVIDEND DISTRIBUTION PAYOUT", 12500, "Income > Interest & Dividends"),
-    ("HIGH INTEREST EARNED CREDIT", 3100, "Income > Interest & Dividends"),
+    (
+        "DEPOSIT INTEREST CREDIT SAVINGS",
+        4250,
+        "Income > Interest & Dividends",
+    ),
+    (
+        "ETF DIVIDEND DISTRIBUTION PAYOUT",
+        12500,
+        "Income > Interest & Dividends",
+    ),
+    (
+        "HIGH INTEREST EARNED CREDIT",
+        3100,
+        "Income > Interest & Dividends",
+    ),
     // Income > Refunds & Cashback
-    ("STATEMENT CREDIT CASHBACK REWARD", 4500, "Income > Refunds & Cashback"),
-    ("MERCHANT REFUND RETURN CREDIT", 6200, "Income > Refunds & Cashback"),
-    ("AMEX CASHBACK REBATE CREDIT", 3500, "Income > Refunds & Cashback"),
+    (
+        "STATEMENT CREDIT CASHBACK REWARD",
+        4500,
+        "Income > Refunds & Cashback",
+    ),
+    (
+        "MERCHANT REFUND RETURN CREDIT",
+        6200,
+        "Income > Refunds & Cashback",
+    ),
+    (
+        "AMEX CASHBACK REBATE CREDIT",
+        3500,
+        "Income > Refunds & Cashback",
+    ),
     // Income > Other Income
     ("CANADA RIT GST/HST CREDIT", 15000, "Income > Other Income"),
-    ("CLIMATE ACTION REBATE BENEFIT", 14000, "Income > Other Income"),
-    ("FREELANCE CONSULTING INVOICE DEPOSIT", 75000, "Income > Other Income"),
+    (
+        "CLIMATE ACTION REBATE BENEFIT",
+        14000,
+        "Income > Other Income",
+    ),
+    (
+        "FREELANCE CONSULTING INVOICE DEPOSIT",
+        75000,
+        "Income > Other Income",
+    ),
     // Transfers > Account Transfer
-    ("ONLINE TRANSFER SAVINGS CHEQUING", 50000, "Transfers > Account Transfer"),
-    ("INTERNAL ACCOUNT TRANSFER", -50000, "Transfers > Account Transfer"),
-    ("FIND & SAVE AUTO TRANSFER", 5000, "Transfers > Account Transfer"),
+    (
+        "ONLINE TRANSFER SAVINGS CHEQUING",
+        50000,
+        "Transfers > Account Transfer",
+    ),
+    (
+        "INTERNAL ACCOUNT TRANSFER",
+        -50000,
+        "Transfers > Account Transfer",
+    ),
+    (
+        "FIND & SAVE AUTO TRANSFER",
+        5000,
+        "Transfers > Account Transfer",
+    ),
     // Transfers > Credit Card Payment
-    ("PAYMENT RECEIVED THANK YOU", 50000, "Transfers > Credit Card Payment"),
-    ("ONLINE BANKING CREDIT CARD PAYMENT", -125000, "Transfers > Credit Card Payment"),
-    ("AMEX VISA MASTERCARD BILL PAYMENT", -85000, "Transfers > Credit Card Payment"),
+    (
+        "PAYMENT RECEIVED THANK YOU",
+        50000,
+        "Transfers > Credit Card Payment",
+    ),
+    (
+        "ONLINE BANKING CREDIT CARD PAYMENT",
+        -125000,
+        "Transfers > Credit Card Payment",
+    ),
+    (
+        "AMEX VISA MASTERCARD BILL PAYMENT",
+        -85000,
+        "Transfers > Credit Card Payment",
+    ),
     // Transfers > e-Transfer
     ("INTERAC E-TRANSFER SENT", -15000, "Transfers > e-Transfer"),
-    ("INTERAC E-TRANSFER RECEIVED", 15000, "Transfers > e-Transfer"),
+    (
+        "INTERAC E-TRANSFER RECEIVED",
+        15000,
+        "Transfers > e-Transfer",
+    ),
     ("AUTODEPOSIT E-TRANSFER", 8500, "Transfers > e-Transfer"),
     // Savings > Investments & Contributions
-    ("WEALTHSIMPLE TFSA", -50000, "Savings > Investments & Contributions"),
-    ("QUESTRADE RRSP CONTRIBUTION", -75000, "Savings > Investments & Contributions"),
-    ("FHSA MUTUAL FUND INVESTMENT DEPOSIT", -40000, "Savings > Investments & Contributions"),
+    (
+        "WEALTHSIMPLE TFSA",
+        -50000,
+        "Savings > Investments & Contributions",
+    ),
+    (
+        "QUESTRADE RRSP CONTRIBUTION",
+        -75000,
+        "Savings > Investments & Contributions",
+    ),
+    (
+        "FHSA MUTUAL FUND INVESTMENT DEPOSIT",
+        -40000,
+        "Savings > Investments & Contributions",
+    ),
 ];
 
 impl InAppMicroModel {
@@ -421,7 +800,14 @@ impl InAppMicroModel {
             format!("{} {}", clean, raw)
         };
 
-        let feats = extract_features(&text, if amount_cents != 0 { Some(amount_cents) } else { None });
+        let feats = extract_features(
+            &text,
+            if amount_cents != 0 {
+                Some(amount_cents)
+            } else {
+                None
+            },
+        );
         if feats.lexical.is_empty() {
             return None;
         }
@@ -461,8 +847,11 @@ impl InAppMicroModel {
 
         for (&cid, feat_map) in &self.cat_feature_weights {
             let doc_w = self.cat_doc_weight.get(&cid).copied().unwrap_or(0.0);
-            let prior = ((doc_w + 0.5) / (self.total_doc_weight + 0.5 * self.cat_feature_weights.len() as f64)).ln();
-            let denom = self.cat_total_weight.get(&cid).copied().unwrap_or(0.0) + alpha * vocab_size;
+            let prior = ((doc_w + 0.5)
+                / (self.total_doc_weight + 0.5 * self.cat_feature_weights.len() as f64))
+                .ln();
+            let denom =
+                self.cat_total_weight.get(&cid).copied().unwrap_or(0.0) + alpha * vocab_size;
 
             let mut log_likelihood = 0.0_f64;
             for (feat, &fval) in feats.lexical.iter().chain(feats.amount.iter()) {
@@ -561,7 +950,9 @@ impl InAppMicroModel {
             0.48 + 0.30 * best_cos.min(0.65) / 0.65 + 0.14 * best_nb + 0.12 * margin.min(0.4) / 0.4
         } else {
             // Character n-gram / stem similarity only
-            0.25 + 0.38 * best_cos.min(0.60) / 0.60 + 0.12 * best_nb + 0.10 * (cos_ratio - 0.5).max(0.0) * 2.0
+            0.25 + 0.38 * best_cos.min(0.60) / 0.60
+                + 0.12 * best_nb
+                + 0.10 * (cos_ratio - 0.5).max(0.0) * 2.0
         };
 
         if margin < 0.04 {
@@ -832,15 +1223,60 @@ mod tests {
         assert_eq!(stats.learning_examples_used, 0);
 
         let cases = [
-            ("NOODE HOUSE VANCOUVER", "Noode House", -2150, "Food > Restaurants"),
-            ("VALUE BUDS CANABIS", "Value Buds Canabis", -2800, "Entertainment > Alcohol & Cannabis"),
-            ("PACIFIC DENTAL", "Pacific Dental", -24500, "Health > Pharmacy & Medical"),
-            ("THE HIVE BOULDERING GYM", "The Hive Bouldering Gym", -2900, "Health > Fitness & Wellness"),
-            ("ICBC AUTOPLAN", "ICBC Autoplan", -18500, "Housing > Insurance"),
-            ("WEALTHSIMPLE TFSA", "Wealthsimple TFSA", -50000, "Savings > Investments & Contributions"),
-            ("CRA PERSONAL INCOME TAX", "CRA Personal Income Tax", -120000, "Financial > Taxes & Gov"),
-            ("KAL TIRE #214", "Kal Tire", -16500, "Transportation > Auto Maintenance"),
-            ("THE HOME DEPOT", "The Home Depot", -14200, "Housing > Home Maintenance"),
+            (
+                "NOODE HOUSE VANCOUVER",
+                "Noode House",
+                -2150,
+                "Food > Restaurants",
+            ),
+            (
+                "VALUE BUDS CANABIS",
+                "Value Buds Canabis",
+                -2800,
+                "Entertainment > Alcohol & Cannabis",
+            ),
+            (
+                "PACIFIC DENTAL",
+                "Pacific Dental",
+                -24500,
+                "Health > Pharmacy & Medical",
+            ),
+            (
+                "THE HIVE BOULDERING GYM",
+                "The Hive Bouldering Gym",
+                -2900,
+                "Health > Fitness & Wellness",
+            ),
+            (
+                "ICBC AUTOPLAN",
+                "ICBC Autoplan",
+                -18500,
+                "Housing > Insurance",
+            ),
+            (
+                "WEALTHSIMPLE TFSA",
+                "Wealthsimple TFSA",
+                -50000,
+                "Savings > Investments & Contributions",
+            ),
+            (
+                "CRA PERSONAL INCOME TAX",
+                "CRA Personal Income Tax",
+                -120000,
+                "Financial > Taxes & Gov",
+            ),
+            (
+                "KAL TIRE #214",
+                "Kal Tire",
+                -16500,
+                "Transportation > Auto Maintenance",
+            ),
+            (
+                "THE HOME DEPOT",
+                "The Home Depot",
+                -14200,
+                "Housing > Home Maintenance",
+            ),
         ];
 
         for (raw, clean, amt, expected_path) in cases {

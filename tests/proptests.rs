@@ -1,10 +1,10 @@
 use chrono::{Datelike, NaiveDate};
+use proptest::prelude::*;
 use tally::advisor::projection::required_monthly_pmt;
 use tally::import::{
     assign_year_with_rollover, compute_fingerprint, normalize_desc_for_fingerprint, normalize_sign,
 };
 use tally::models::AccountType;
-use proptest::prelude::*;
 
 fn arb_account_type() -> impl Strategy<Value = AccountType> {
     prop_oneof![

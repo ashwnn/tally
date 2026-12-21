@@ -86,7 +86,10 @@ fn compile_single_rule(rule: &Rule) -> CompiledRule {
                 CompiledMatcher::Merchant(rule.pattern.trim().to_lowercase())
             }
             RuleMatchType::Regex => {
-                match RegexBuilder::new(&rule.pattern).case_insensitive(true).build() {
+                match RegexBuilder::new(&rule.pattern)
+                    .case_insensitive(true)
+                    .build()
+                {
                     Ok(re) => CompiledMatcher::Regex(Some(re)),
                     Err(err) => {
                         log::warn!(
@@ -265,14 +268,7 @@ const FUZZY_LEXICON: &[(&str, &[&str])] = &[
     (
         "Transportation > Gas & Parking",
         &[
-            "parking",
-            "parkade",
-            "gasoline",
-            "petro",
-            "fuel",
-            "chevron",
-            "shell",
-            "esso",
+            "parking", "parkade", "gasoline", "petro", "fuel", "chevron", "shell", "esso",
         ],
     ),
     (
@@ -295,13 +291,7 @@ const FUZZY_LEXICON: &[(&str, &[&str])] = &[
     (
         "Entertainment > Events & Recreation",
         &[
-            "cinema",
-            "theatre",
-            "theater",
-            "bowling",
-            "arcade",
-            "tickets",
-            "museum",
+            "cinema", "theatre", "theater", "bowling", "arcade", "tickets", "museum",
         ],
     ),
 ];
@@ -521,7 +511,10 @@ fn matches_pattern(
                 || clean_lower.contains(&pat_lower)
                 || merchant_lower.is_some_and(|m| m.contains(&pat_lower))
         }
-        RuleMatchType::Regex => match RegexBuilder::new(&rule.pattern).case_insensitive(true).build() {
+        RuleMatchType::Regex => match RegexBuilder::new(&rule.pattern)
+            .case_insensitive(true)
+            .build()
+        {
             Ok(re) => {
                 re.is_match(&txn.raw_description)
                     || re.is_match(&txn.clean_description)
@@ -630,7 +623,14 @@ mod tests {
 
     #[test]
     fn account_and_amount_bounds_and_regex() {
-        let mut metro_rule = rule(10, r"\bMETRO\s+#?\d+", RuleMatchType::Regex, 42, 25, "builtin");
+        let mut metro_rule = rule(
+            10,
+            r"\bMETRO\s+#?\d+",
+            RuleMatchType::Regex,
+            42,
+            25,
+            "builtin",
+        );
         metro_rule.account_filter = Some(2);
         metro_rule.amount_min_cents = Some(1000);
         metro_rule.amount_max_cents = Some(50000);
@@ -683,30 +683,63 @@ mod tests {
             "DOORDASHKAMURASUSHI DOWNTOWN TORONT",
             "DoorDash / Kamura Sushi",
         );
-        let m = match_rules(&merch_rules, &dd_txn, Some("DoorDash / Kamura Sushi"), Some(true))
-            .unwrap();
+        let m = match_rules(
+            &merch_rules,
+            &dd_txn,
+            Some("DoorDash / Kamura Sushi"),
+            Some(true),
+        )
+        .unwrap();
         assert_eq!(m.category_id, 66);
     }
 
     #[test]
     fn compiled_rules_match_same_as_match_rules() {
-        let mut metro = rule(10, r"\bMETRO\s+#?\d+", RuleMatchType::Regex, 42, 25, "builtin");
+        let mut metro = rule(
+            10,
+            r"\bMETRO\s+#?\d+",
+            RuleMatchType::Regex,
+            42,
+            25,
+            "builtin",
+        );
         metro.amount_min_cents = Some(500);
         let rules = vec![
             rule(1, "STARBUCKS", RuleMatchType::Contains, 10, 38, "builtin"),
             rule(2, "STARBUCKS", RuleMatchType::Merchant, 20, 120, "user"),
             metro,
-            rule(99, "[invalid-regex", RuleMatchType::Regex, 77, 50, "builtin"),
+            rule(
+                99,
+                "[invalid-regex",
+                RuleMatchType::Regex,
+                77,
+                50,
+                "builtin",
+            ),
         ];
         let compiled = CompiledRules::compile(&rules);
 
         let sb = sample_txn(1, -650, "STARBUCKS #1234", "Starbucks");
-        assert_eq!(compiled.match_user(&sb, Some("Starbucks")).map(|r| r.id), Some(2));
-        assert_eq!(compiled.match_builtin(&sb, Some("Starbucks")).map(|r| r.id), Some(1));
-        assert_eq!(compiled.match_any(&sb, Some("Starbucks")).map(|r| r.id), Some(2));
+        assert_eq!(
+            compiled.match_user(&sb, Some("Starbucks")).map(|r| r.id),
+            Some(2)
+        );
+        assert_eq!(
+            compiled.match_builtin(&sb, Some("Starbucks")).map(|r| r.id),
+            Some(1)
+        );
+        assert_eq!(
+            compiled.match_any(&sb, Some("Starbucks")).map(|r| r.id),
+            Some(2)
+        );
 
         let m_txn = sample_txn(1, -2400, "METRO #412 TORONTO", "Metro");
-        assert_eq!(compiled.match_builtin(&m_txn, Some("Metro")).map(|r| r.category_id), Some(42));
+        assert_eq!(
+            compiled
+                .match_builtin(&m_txn, Some("Metro"))
+                .map(|r| r.category_id),
+            Some(42)
+        );
     }
 
     #[test]
@@ -729,13 +762,9 @@ mod tests {
         assert!(noode.1 >= 0.85);
 
         // Typo "Canabis" -> Alcohol & Cannabis
-        let canabis = match_fuzzy_keyword_category(
-            "LOCAL CANABIS SHOP",
-            "Local Canabis Shop",
-            None,
-            &cats,
-        )
-        .unwrap();
+        let canabis =
+            match_fuzzy_keyword_category("LOCAL CANABIS SHOP", "Local Canabis Shop", None, &cats)
+                .unwrap();
         assert_eq!(canabis.0, 103);
 
         // "Home Goods" must NOT falsely match "foods"!
@@ -777,7 +806,9 @@ mod tests {
 
         let refund_inflow = sample_txn(1, 4299, "AMAZON REFUND", "Amazon Refund");
         assert_eq!(
-            compiled.match_builtin(&refund_inflow, Some("Amazon Refund")).map(|r| r.category_id),
+            compiled
+                .match_builtin(&refund_inflow, Some("Amazon Refund"))
+                .map(|r| r.category_id),
             Some(20)
         );
         assert_eq!(
@@ -786,8 +817,12 @@ mod tests {
             Some(20)
         );
 
-        let refund_fee_outflow =
-            sample_txn(1, -1500, "AMAZON REFUND PROCESSING FEE", "Amazon Refund Processing Fee");
+        let refund_fee_outflow = sample_txn(
+            1,
+            -1500,
+            "AMAZON REFUND PROCESSING FEE",
+            "Amazon Refund Processing Fee",
+        );
         assert_eq!(
             compiled
                 .match_builtin(&refund_fee_outflow, Some("Amazon Refund Processing Fee"))
@@ -802,7 +837,11 @@ mod tests {
         let rules = db.list_rules().unwrap();
         let compiled = CompiledRules::compile(&rules);
 
-        let rest_cat = db.find_category_by_path("Food > Restaurants").unwrap().unwrap().id;
+        let rest_cat = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap()
+            .id;
         let alc_cat = db
             .find_category_by_path("Entertainment > Alcohol & Cannabis")
             .unwrap()
@@ -821,34 +860,54 @@ mod tests {
 
         // End-of-string PHO and POKE match!
         let pho = sample_txn(1, -1850, "SAIGON PHO", "Saigon Pho");
-        assert_eq!(compiled.match_builtin(&pho, Some("Saigon Pho")).map(|r| r.category_id), Some(rest_cat));
+        assert_eq!(
+            compiled
+                .match_builtin(&pho, Some("Saigon Pho"))
+                .map(|r| r.category_id),
+            Some(rest_cat)
+        );
         let poke = sample_txn(1, -1950, "PACIFIC POKE", "Pacific Poke");
-        assert_eq!(compiled.match_builtin(&poke, Some("Pacific Poke")).map(|r| r.category_id), Some(rest_cat));
+        assert_eq!(
+            compiled
+                .match_builtin(&poke, Some("Pacific Poke"))
+                .map(|r| r.category_id),
+            Some(rest_cat)
+        );
 
         // CROCS / DOCS must NOT match OCS -> Alcohol & Cannabis!
         let crocs = sample_txn(1, -6500, "CROCS OUTLET BURNABY", "Crocs Outlet");
-        assert!(compiled.match_builtin(&crocs, Some("Crocs Outlet")).is_none());
+        assert!(compiled
+            .match_builtin(&crocs, Some("Crocs Outlet"))
+            .is_none());
 
         // COMPASS GROUP cafeteria must NOT match Compass Transit!
         let compass_group = sample_txn(1, -1250, "COMPASS GROUP CANADA", "Compass Group");
-        assert!(compiled.match_builtin(&compass_group, Some("Compass Group")).is_none());
+        assert!(compiled
+            .match_builtin(&compass_group, Some("Compass Group"))
+            .is_none());
 
         // STEAMWORKS BREWING must match Alcohol & Cannabis, NOT Steam Events & Recreation!
         let steamworks = sample_txn(1, -3400, "STEAMWORKS BREWING CO", "Steamworks Brewing Co");
         assert_eq!(
-            compiled.match_builtin(&steamworks, Some("Steamworks Brewing Co")).map(|r| r.category_id),
+            compiled
+                .match_builtin(&steamworks, Some("Steamworks Brewing Co"))
+                .map(|r| r.category_id),
             Some(alc_cat)
         );
 
         // COSTCO GAS beats COSTCO; AMAZON PRIME beats AMAZON!
         let costco_gas = sample_txn(1, -7800, "COSTCO GAS W1234", "Costco Gas");
         assert_eq!(
-            compiled.match_builtin(&costco_gas, Some("Costco Gas")).map(|r| r.category_id),
+            compiled
+                .match_builtin(&costco_gas, Some("Costco Gas"))
+                .map(|r| r.category_id),
             Some(gas_cat)
         );
         let amzn_prime = sample_txn(1, -1119, "AMAZON PRIME*2K9L1", "Amazon Prime");
         assert_eq!(
-            compiled.match_builtin(&amzn_prime, Some("Amazon Prime")).map(|r| r.category_id),
+            compiled
+                .match_builtin(&amzn_prime, Some("Amazon Prime"))
+                .map(|r| r.category_id),
             Some(sub_cat)
         );
     }

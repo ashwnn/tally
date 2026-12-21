@@ -86,7 +86,10 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
     .unwrap();
     match third.outcome {
         ImportOutcome::Imported(s) => {
-            assert_eq!(s.inserted_count, 0, "Overlapping statement must create zero duplicates");
+            assert_eq!(
+                s.inserted_count, 0,
+                "Overlapping statement must create zero duplicates"
+            );
             assert_eq!(s.skipped_duplicates, 13);
         }
         other => panic!("Expected Imported with 0 new rows, got {:?}", other),
@@ -95,21 +98,29 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
     // 2. Verify categorization cascade classified deterministic rules
     let cascade = first.cascade.unwrap();
     assert!(cascade.builtin_rule >= 8);
-    let all_txns = db.query_transactions(&TransactionFilter::default()).unwrap();
+    let all_txns = db
+        .query_transactions(&TransactionFilter::default())
+        .unwrap();
     assert_eq!(all_txns.len(), 13);
 
     // 3. Add manual TFSA asset & balance snapshots for net worth
     let tfsa_id = db
-        .upsert_manual_asset("Wealthsimple TFSA", AssetKind::Investment, false, "CAD", None)
+        .upsert_manual_asset(
+            "Wealthsimple TFSA",
+            AssetKind::Investment,
+            false,
+            "CAD",
+            None,
+        )
         .unwrap();
     db.record_balance_snapshot(
         None,
         Some(tfsa_id),
         NaiveDate::from_ymd_opt(2025, 6, 30).unwrap(),
-        45_000_00,
+        4_500_000,
         "manual",
-        Some(1_000_00),
-        Some(350_00),
+        Some(100_000),
+        Some(35_000),
     )
     .unwrap();
 
@@ -118,7 +129,7 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
     assert!(burn.gross_monthly_cents > 0);
     let cf = compute_cash_flow(&db, burn.essential_monthly_cents).unwrap();
     let nw = compute_net_worth(&db).unwrap();
-    assert!(nw.current_assets_cents >= 45_000_00);
+    assert!(nw.current_assets_cents >= 4_500_000);
     let breakdown = compute_spending_breakdown(
         &db,
         NaiveDate::from_ymd_opt(2025, 6, 1).unwrap(),
@@ -134,21 +145,25 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
     let goal = Goal {
         id: 0,
         name: "100k Net Worth".into(),
-        target_cents: 100_000_00,
+        target_cents: 10_000_000,
         target_date: NaiveDate::from_ymd_opt(2028, 7, 1).unwrap(),
-        monthly_contribution_cents: 1_500_00,
+        monthly_contribution_cents: 150_000,
         assumptions: GoalAssumptions::default(),
     };
     let gid = db.upsert_goal(&goal).unwrap();
     let goal = Goal { id: gid, ..goal };
-    let proj = project_goal(&goal, nw.current_net_worth_cents, 1_500_00, as_of);
+    let proj = project_goal(&goal, nw.current_net_worth_cents, 150_000, as_of);
     assert!(proj.required_monthly_pmt_cents > 0);
-    let _levers = compute_levers(&db, &goal, nw.current_net_worth_cents, 1_500_00, as_of).unwrap();
+    let _levers = compute_levers(&db, &goal, nw.current_net_worth_cents, 150_000, as_of).unwrap();
 
     let rec = generate_recommendations(&db, &cfg, &goal, as_of, false).unwrap();
     assert_eq!(rec.status, "deterministic");
     let check = validate_numbers_against_brief(&rec.text, &rec.inputs_json);
-    assert!(check.valid, "Deterministic recommendation numbers must match brief: {:?}", check);
+    assert!(
+        check.valid,
+        "Deterministic recommendation numbers must match brief: {:?}",
+        check
+    );
 
     let qa = answer_freeform_question(&db, &cfg, "Why was June expensive?", false).unwrap();
     assert!(!qa.is_empty());
@@ -166,7 +181,7 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
         Database::restore_encrypted_backup(&backup_out, "my-test-passphrase", &restored_db)
             .unwrap();
     assert_eq!(restored_count, 13);
-    assert!(cf.monthly.len() >= 1);
+    assert!(!cf.monthly.is_empty());
 }
 
 #[test]

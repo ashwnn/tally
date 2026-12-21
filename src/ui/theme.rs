@@ -97,8 +97,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         visuals.widgets.noninteractive.bg_stroke =
             Stroke::new(1.0_f32, Color32::from_rgb(39, 46, 61));
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 36, 48);
-        visuals.widgets.inactive.bg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(66, 77, 100));
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(66, 77, 100));
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(41, 50, 66);
         visuals.widgets.active.bg_fill = Color32::from_rgb(52, 65, 88);
     } else {
@@ -112,8 +111,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         visuals.widgets.noninteractive.bg_stroke =
             Stroke::new(1.0_f32, Color32::from_rgb(210, 219, 232));
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(235, 240, 247);
-        visuals.widgets.inactive.bg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(170, 182, 200));
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(170, 182, 200));
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(223, 231, 242);
         visuals.widgets.active.bg_fill = Color32::from_rgb(205, 217, 235);
     }
@@ -173,9 +171,7 @@ fn compute_kpi_grid_metrics(
     let avail = avail_width.max(1.0);
     let min_w = min_card_width.max(80.0);
     let max_cols = item_count.max(1) as f32;
-    let mut cols = ((avail + gap) / (min_w + gap))
-        .floor()
-        .clamp(1.0, max_cols) as usize;
+    let mut cols = ((avail + gap) / (min_w + gap)).floor().clamp(1.0, max_cols) as usize;
     // Avoid a 3+1 orphan row when laying out 4 KPI cards at medium/compact widths.
     if item_count == 4 && cols == 3 {
         cols = 2;
@@ -248,10 +244,8 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                             );
                             if let Some(ref sub) = item.subtitle {
                                 ui.add(
-                                    egui::Label::new(
-                                        RichText::new(sub).size(11.0).color(sub_col),
-                                    )
-                                    .truncate(),
+                                    egui::Label::new(RichText::new(sub).size(11.0).color(sub_col))
+                                        .truncate(),
                                 );
                             }
                         });
@@ -324,10 +318,8 @@ pub fn section_card(
         .right()
         .min(ui.clip_rect().right() - 20.0)
         .max(ui.cursor().min.x);
-    let outer = egui::Rect::from_min_max(
-        ui.cursor().min,
-        egui::Pos2::new(card_right, f32::INFINITY),
-    );
+    let outer =
+        egui::Rect::from_min_max(ui.cursor().min, egui::Pos2::new(card_right, f32::INFINITY));
     let avail_w = (card_right - ui.cursor().min.x).max(0.0);
     let margin_x: i8 = 16;
     let margin_y: i8 = 12;
@@ -407,9 +399,9 @@ mod tests {
     #[test]
     fn category_palette_has_ten_distinct_colors() {
         assert_eq!(CATEGORY_PALETTE.len(), 10);
-        for i in 0..CATEGORY_PALETTE.len() {
-            for j in (i + 1)..CATEGORY_PALETTE.len() {
-                assert_ne!(CATEGORY_PALETTE[i], CATEGORY_PALETTE[j]);
+        for (i, color) in CATEGORY_PALETTE.iter().enumerate() {
+            for other in CATEGORY_PALETTE.iter().skip(i + 1) {
+                assert_ne!(color, other);
             }
         }
     }
@@ -455,12 +447,30 @@ mod tests {
         assert_eq!(semantic_color(MUTED_TEXT, true), MUTED_TEXT);
 
         // Light mode maps bright accents to darkened high-contrast variants
-        assert_eq!(semantic_color(WARN_AMBER, false), Color32::from_rgb(172, 102, 0));
-        assert_eq!(semantic_color(INCOME_GREEN, false), Color32::from_rgb(21, 128, 61));
-        assert_eq!(semantic_color(ACCENT_BLUE, false), Color32::from_rgb(29, 78, 216));
-        assert_eq!(semantic_color(PURPLE_ACCENT, false), Color32::from_rgb(109, 40, 217));
-        assert_eq!(semantic_color(SPEND_RED, false), Color32::from_rgb(185, 28, 28));
-        assert_eq!(semantic_color(MUTED_TEXT, false), Color32::from_rgb(82, 96, 118));
+        assert_eq!(
+            semantic_color(WARN_AMBER, false),
+            Color32::from_rgb(172, 102, 0)
+        );
+        assert_eq!(
+            semantic_color(INCOME_GREEN, false),
+            Color32::from_rgb(21, 128, 61)
+        );
+        assert_eq!(
+            semantic_color(ACCENT_BLUE, false),
+            Color32::from_rgb(29, 78, 216)
+        );
+        assert_eq!(
+            semantic_color(PURPLE_ACCENT, false),
+            Color32::from_rgb(109, 40, 217)
+        );
+        assert_eq!(
+            semantic_color(SPEND_RED, false),
+            Color32::from_rgb(185, 28, 28)
+        );
+        assert_eq!(
+            semantic_color(MUTED_TEXT, false),
+            Color32::from_rgb(82, 96, 118)
+        );
 
         // Arbitrary custom colors pass through untouched
         let custom = Color32::from_rgb(12, 34, 56);
@@ -480,7 +490,10 @@ mod tests {
             assert_eq!(style.spacing.interact_size.y, 26.0);
             assert!(style.visuals.widgets.inactive.bg_stroke.width >= 1.0);
             if !dark {
-                assert_eq!(style.visuals.extreme_bg_color, Color32::from_rgb(246, 248, 252));
+                assert_eq!(
+                    style.visuals.extreme_bg_color,
+                    Color32::from_rgb(246, 248, 252)
+                );
             }
 
             for width in [600.0_f32, 960.0_f32, 1440.0_f32] {

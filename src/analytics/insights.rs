@@ -128,15 +128,14 @@ fn agg_rows(rows: &[EffectiveSpendRow]) -> BaselineMonthAgg {
         month: String::new(),
         full_cents: total,
         to_date_cents: total,
-        cats_to_date: cats
-            .into_iter()
-            .map(|(k, v)| (k, v.spend_cents))
-            .collect(),
+        cats_to_date: cats.into_iter().map(|(k, v)| (k, v.spend_cents)).collect(),
         cats_full: HashMap::new(),
         merchants_to_date: merchants
             .into_iter()
             .filter_map(|(k, v)| match k {
-                MerchantKey::Id(id) => Some((id, (v.txn_ids.len(), v.spend_cents, v.merchant_name))),
+                MerchantKey::Id(id) => {
+                    Some((id, (v.txn_ids.len(), v.spend_cents, v.merchant_name)))
+                }
                 MerchantKey::Description(_) => None,
             })
             .collect(),
@@ -188,17 +187,13 @@ fn gather_pace_data(
     let dom = as_of.day();
     let mut months: Vec<BaselineMonthAgg> = Vec::new();
     for key in &baseline_keys {
-        let Some(first) = NaiveDate::parse_from_str(&format!("{}-01", key), "%Y-%m-%d").ok()
-        else {
+        let Some(first) = NaiveDate::parse_from_str(&format!("{}-01", key), "%Y-%m-%d").ok() else {
             continue;
         };
         let to_date_cutoff = dom.min(days_in_month(first.year(), first.month()));
 
-        let full_rows: Vec<EffectiveSpendRow> = rows
-            .iter()
-            .filter(|r| r.month == *key)
-            .cloned()
-            .collect();
+        let full_rows: Vec<EffectiveSpendRow> =
+            rows.iter().filter(|r| r.month == *key).cloned().collect();
         let (cats_full, _, full_total) = aggregate_cats_and_merchants(&full_rows);
 
         let to_date_rows: Vec<EffectiveSpendRow> = rows
@@ -266,7 +261,7 @@ pub fn compute_month_pace(
 }
 
 fn short_cat_label(full: &str) -> &str {
-    full.split('>').last().unwrap_or(full).trim()
+    full.split('>').next_back().unwrap_or(full).trim()
 }
 
 /// Budget health for the current month.
@@ -429,11 +424,8 @@ pub fn suggest_budgets(
     if pace.months.len() < MIN_BASELINE_MONTHS {
         return Ok(Vec::new());
     }
-    let budgeted: std::collections::HashSet<i64> = db
-        .list_budgets()?
-        .iter()
-        .map(|b| b.category_id)
-        .collect();
+    let budgeted: std::collections::HashSet<i64> =
+        db.list_budgets()?.iter().map(|b| b.category_id).collect();
     let cats = db.list_categories()?;
     let cat_labels = db.category_display_map()?;
     let children = children_map(&cats);
@@ -444,7 +436,8 @@ pub fn suggest_budgets(
             !budgeted.contains(&c.id)
                 && matches!(
                     c.kind,
-                    crate::models::CategoryKind::Essential | crate::models::CategoryKind::Discretionary
+                    crate::models::CategoryKind::Essential
+                        | crate::models::CategoryKind::Discretionary
                 )
         })
         .filter_map(|c| {
@@ -471,7 +464,7 @@ pub fn suggest_budgets(
             })
         })
         .collect();
-    out.sort_by(|a, b| b.suggested_cents.cmp(&a.suggested_cents));
+    out.sort_by_key(|a| std::cmp::Reverse(a.suggested_cents));
     out.truncate(limit);
     Ok(out)
 }
@@ -633,8 +626,8 @@ pub fn compute_insights(
             let typical = median_i64(&typical_vals);
             let oneoff = oneoff_spend_by_cat.get(cat_id).copied().unwrap_or(0);
             let excess = curr - typical - oneoff;
-            let threshold =
-                CATEGORY_EXCESS_MIN_CENTS.max((typical as f64 * CATEGORY_EXCESS_MIN_PCT / 100.0).round() as i64);
+            let threshold = CATEGORY_EXCESS_MIN_CENTS
+                .max((typical as f64 * CATEGORY_EXCESS_MIN_PCT / 100.0).round() as i64);
             if excess >= threshold && !cat_id.is_some_and(|id| budget_alert_cats.contains(&id)) {
                 let name = cat_id
                     .and_then(|id| cat_labels.get(&id).cloned())
@@ -739,9 +732,8 @@ pub fn compute_insights(
             let threshold = PRICE_INCREASE_MIN_CENTS
                 .max((prev as f64 * PRICE_INCREASE_MIN_PCT / 100.0).round() as i64);
             if delta >= threshold && r.latest_amount_cents > 0 {
-                let annual_delta =
-                    ((r.estimated_annual_cents as i128 * delta as i128) / r.latest_amount_cents as i128)
-                        as i64;
+                let annual_delta = ((r.estimated_annual_cents as i128 * delta as i128)
+                    / r.latest_amount_cents as i128) as i64;
                 insights.push(Insight {
                     kind: InsightKind::PriceIncrease,
                     title: format!("{} went up in price", r.merchant_name),
@@ -775,7 +767,7 @@ pub fn compute_insights(
         });
     }
 
-    insights.sort_by(|a, b| b.impact_cents.cmp(&a.impact_cents));
+    insights.sort_by_key(|a| std::cmp::Reverse(a.impact_cents));
     insights.truncate(MAX_INSIGHTS);
     Ok(insights)
 }
@@ -806,8 +798,16 @@ mod tests {
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap().id;
-        let dining = db.find_category_by_path("Food > Restaurants").unwrap().unwrap().id;
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap()
+            .id;
+        let dining = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap()
+            .id;
         let shopping = db
             .find_category_by_path("Shopping > General Shopping")
             .unwrap()
@@ -879,10 +879,34 @@ mod tests {
     fn month_pace_computes_medians_and_projection() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
-            add(&fx, &format!("{m}-20"), -5_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("d-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-20"),
+                -5_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("d-{m}"),
+            );
         }
-        add(&fx, "2025-10-05", -11_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -11_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
         let pace = compute_month_pace(&fx.db, as_of, None, false).unwrap();
@@ -902,8 +926,24 @@ mod tests {
     #[test]
     fn pace_with_fewer_than_two_baseline_months_returns_none_fields() {
         let fx = setup();
-        add(&fx, "2025-09-05", -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-sep");
-        add(&fx, "2025-10-05", -11_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-09-05",
+            -10_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-sep",
+        );
+        add(
+            &fx,
+            "2025-10-05",
+            -11_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
         let pace = compute_month_pace(&fx.db, as_of, None, false).unwrap();
@@ -918,11 +958,35 @@ mod tests {
     fn pace_nets_refunds_same_as_detailed_analysis() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
         }
-        add(&fx, "2025-10-05", -11_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -11_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         // Refund in the same category nets against it.
-        add(&fx, "2025-10-10", 3_000, Some(fx.m_grocer), Some(fx.groceries), "costco refund", "r-oct");
+        add(
+            &fx,
+            "2025-10-10",
+            3_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco refund",
+            "r-oct",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
         let pace = compute_month_pace(&fx.db, as_of, None, false).unwrap();
@@ -933,38 +997,160 @@ mod tests {
             &SpendingFilter::new(NaiveDate::from_ymd_opt(2025, 10, 1).unwrap(), as_of),
         )
         .unwrap();
-        assert_eq!(pace.spent_to_date_cents, analysis.breakdown.total_spend_cents);
+        assert_eq!(
+            pace.spent_to_date_cents,
+            analysis.breakdown.total_spend_cents
+        );
     }
 
     #[test]
     fn each_insight_rule_fires_on_crafted_data_sorted_and_capped() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("bg-{m}"));
-            add(&fx, &format!("{m}-07"), -1_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("bc-{m}"));
-            add(&fx, &format!("{m}-10"), -5_000, Some(fx.m_shop), Some(fx.shopping), "mall store", &format!("bs-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("bg-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-07"),
+                -1_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("bc-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-10"),
+                -5_000,
+                Some(fx.m_shop),
+                Some(fx.shopping),
+                "mall store",
+                &format!("bs-{m}"),
+            );
         }
         // CategoryAboveUsual + MerchantSpike: shopping jumps to $300 vs usual $50.
-        add(&fx, "2025-10-03", -30_000, Some(fx.m_shop), Some(fx.shopping), "mall store", "os-1");
+        add(
+            &fx,
+            "2025-10-03",
+            -30_000,
+            Some(fx.m_shop),
+            Some(fx.shopping),
+            "mall store",
+            "os-1",
+        );
         // MerchantMoreOften: cafe 4 visits vs usual 1 (needs >= median + 3).
         for (i, d) in ["02", "08", "10", "12"].iter().enumerate() {
-            add(&fx, &format!("2025-10-{d}"), -2_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("oc-{i}"));
+            add(
+                &fx,
+                &format!("2025-10-{d}"),
+                -2_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("oc-{i}"),
+            );
         }
         // PossibleDuplicate: same day/amount/description, no distinct references.
-        add(&fx, "2025-10-09", -4_500, Some(fx.m_cafe), Some(fx.dining), "dup charge", "dup-1");
-        add(&fx, "2025-10-09", -4_500, Some(fx.m_cafe), Some(fx.dining), "dup charge", "dup-2");
+        add(
+            &fx,
+            "2025-10-09",
+            -4_500,
+            Some(fx.m_cafe),
+            Some(fx.dining),
+            "dup charge",
+            "dup-1",
+        );
+        add(
+            &fx,
+            "2025-10-09",
+            -4_500,
+            Some(fx.m_cafe),
+            Some(fx.dining),
+            "dup charge",
+            "dup-2",
+        );
         // NewSubscription: first charge Sep 10 (< 60d before Oct 15).
-        add(&fx, "2025-09-10", -1_500, Some(fx.m_fig), Some(fx.subs), "figma", "fig-1");
-        add(&fx, "2025-10-10", -1_500, Some(fx.m_fig), Some(fx.subs), "figma", "fig-2");
+        add(
+            &fx,
+            "2025-09-10",
+            -1_500,
+            Some(fx.m_fig),
+            Some(fx.subs),
+            "figma",
+            "fig-1",
+        );
+        add(
+            &fx,
+            "2025-10-10",
+            -1_500,
+            Some(fx.m_fig),
+            Some(fx.subs),
+            "figma",
+            "fig-2",
+        );
         // PriceIncrease: monthly cloud storage $10 -> $12.
-        add(&fx, "2025-07-12", -1_000, Some(fx.m_cloud), Some(fx.subs), "cloud", "cl-1");
-        add(&fx, "2025-08-12", -1_000, Some(fx.m_cloud), Some(fx.subs), "cloud", "cl-2");
-        add(&fx, "2025-09-12", -1_000, Some(fx.m_cloud), Some(fx.subs), "cloud", "cl-3");
-        add(&fx, "2025-10-12", -1_200, Some(fx.m_cloud), Some(fx.subs), "cloud", "cl-4");
+        add(
+            &fx,
+            "2025-07-12",
+            -1_000,
+            Some(fx.m_cloud),
+            Some(fx.subs),
+            "cloud",
+            "cl-1",
+        );
+        add(
+            &fx,
+            "2025-08-12",
+            -1_000,
+            Some(fx.m_cloud),
+            Some(fx.subs),
+            "cloud",
+            "cl-2",
+        );
+        add(
+            &fx,
+            "2025-09-12",
+            -1_000,
+            Some(fx.m_cloud),
+            Some(fx.subs),
+            "cloud",
+            "cl-3",
+        );
+        add(
+            &fx,
+            "2025-10-12",
+            -1_200,
+            Some(fx.m_cloud),
+            Some(fx.subs),
+            "cloud",
+            "cl-4",
+        );
         // UnreviewedTransactions.
-        let rid = add(&fx, "2025-10-11", -3_300, None, None, "mystery pos", "rev-1");
+        let rid = add(
+            &fx,
+            "2025-10-11",
+            -3_300,
+            None,
+            None,
+            "mystery pos",
+            "rev-1",
+        );
         fx.db
-            .update_transaction_category(rid, None, CategorySource::Llm, 0.4, true, Some("Low confidence"))
+            .update_transaction_category(
+                rid,
+                None,
+                CategorySource::Llm,
+                0.4,
+                true,
+                Some("Low confidence"),
+            )
             .unwrap();
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
@@ -989,11 +1175,20 @@ mod tests {
         assert_eq!(impacts, sorted);
 
         // Drill targets are wired up.
-        let dup = insights.iter().find(|i| i.kind == InsightKind::PossibleDuplicate).unwrap();
+        let dup = insights
+            .iter()
+            .find(|i| i.kind == InsightKind::PossibleDuplicate)
+            .unwrap();
         assert!(matches!(dup.drill, InsightDrill::Transaction(_)));
-        let cat = insights.iter().find(|i| i.kind == InsightKind::CategoryAboveUsual).unwrap();
+        let cat = insights
+            .iter()
+            .find(|i| i.kind == InsightKind::CategoryAboveUsual)
+            .unwrap();
         assert!(matches!(cat.drill, InsightDrill::Category { .. }));
-        let rev = insights.iter().find(|i| i.kind == InsightKind::UnreviewedTransactions).unwrap();
+        let rev = insights
+            .iter()
+            .find(|i| i.kind == InsightKind::UnreviewedTransactions)
+            .unwrap();
         assert_eq!(rev.drill, InsightDrill::ReviewQueue);
     }
 
@@ -1001,14 +1196,46 @@ mod tests {
     fn insights_do_not_fire_below_thresholds() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("bg-{m}"));
-            add(&fx, &format!("{m}-07"), -2_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("bc-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("bg-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-07"),
+                -2_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("bc-{m}"),
+            );
         }
         // Category excess $40 < $50 minimum.
-        add(&fx, "2025-10-05", -14_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -14_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         // Merchant visits = median + 2 (needs + 3), and dining excess $40 < $50.
         for (i, d) in ["02", "08", "12"].iter().enumerate() {
-            add(&fx, &format!("2025-10-{d}"), -2_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("oc-{i}"));
+            add(
+                &fx,
+                &format!("2025-10-{d}"),
+                -2_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("oc-{i}"),
+            );
         }
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
@@ -1024,11 +1251,27 @@ mod tests {
     fn one_off_purchase_is_not_double_counted_in_category_excess() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -5_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("bg-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -5_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("bg-{m}"),
+            );
         }
         // Brand-new merchant with a single large October purchase.
         let m_gadget = fx.db.upsert_merchant("Fancy Gadgets", None).unwrap().id;
-        add(&fx, "2025-10-06", -200_000, Some(m_gadget), Some(fx.shopping), "fancy gadgets", "fg-1");
+        add(
+            &fx,
+            "2025-10-06",
+            -200_000,
+            Some(m_gadget),
+            Some(fx.shopping),
+            "fancy gadgets",
+            "fg-1",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
         let insights = compute_insights(&fx.db, as_of, None, false, 50_000).unwrap();
@@ -1041,7 +1284,15 @@ mod tests {
         );
 
         // The same category also has genuine extra spend beyond the one-off.
-        add(&fx, "2025-10-08", -15_000, Some(fx.m_shop), Some(fx.shopping), "mall store", "ms-extra");
+        add(
+            &fx,
+            "2025-10-08",
+            -15_000,
+            Some(fx.m_shop),
+            Some(fx.shopping),
+            "mall store",
+            "ms-extra",
+        );
         let insights = compute_insights(&fx.db, as_of, None, false, 50_000).unwrap();
         let cat = insights
             .iter()
@@ -1055,16 +1306,51 @@ mod tests {
     fn price_increase_requires_stable_prior_amounts() {
         let fx = setup();
         // Varying monthly grocery run: recurring cadence but no stable price point.
-        for (i, m) in ["2025-06", "2025-07", "2025-08", "2025-09"].iter().enumerate() {
-            add(&fx, &format!("{m}-10"), -(9_000 + i as i64 * 700), Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("vg-{i}"));
+        for (i, m) in ["2025-06", "2025-07", "2025-08", "2025-09"]
+            .iter()
+            .enumerate()
+        {
+            add(
+                &fx,
+                &format!("{m}-10"),
+                -(9_000 + i as i64 * 700),
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("vg-{i}"),
+            );
         }
-        add(&fx, "2025-10-10", -12_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "vg-4");
+        add(
+            &fx,
+            "2025-10-10",
+            -12_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "vg-4",
+        );
 
         // Stable $28.00/mo, then $31.99.
         for (i, m) in ["2025-07", "2025-08", "2025-09"].iter().enumerate() {
-            add(&fx, &format!("{m}-15"), -2_800, Some(fx.m_cloud), Some(fx.subs), "cloud", &format!("sc-{i}"));
+            add(
+                &fx,
+                &format!("{m}-15"),
+                -2_800,
+                Some(fx.m_cloud),
+                Some(fx.subs),
+                "cloud",
+                &format!("sc-{i}"),
+            );
         }
-        add(&fx, "2025-10-15", -3_199, Some(fx.m_cloud), Some(fx.subs), "cloud", "sc-3");
+        add(
+            &fx,
+            "2025-10-15",
+            -3_199,
+            Some(fx.m_cloud),
+            Some(fx.subs),
+            "cloud",
+            "sc-3",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 20).unwrap();
         let insights = compute_insights(&fx.db, as_of, None, false, 90_000).unwrap();
@@ -1072,7 +1358,12 @@ mod tests {
             .iter()
             .filter(|i| i.kind == InsightKind::PriceIncrease)
             .collect();
-        assert_eq!(increases.len(), 1, "{:?}", insights.iter().map(|i| i.title.clone()).collect::<Vec<_>>());
+        assert_eq!(
+            increases.len(),
+            1,
+            "{:?}",
+            insights.iter().map(|i| i.title.clone()).collect::<Vec<_>>()
+        );
         assert_eq!(increases[0].title, "Cloud Storage went up in price");
     }
 
@@ -1090,9 +1381,25 @@ mod tests {
         .iter()
         .enumerate()
         {
-            add(&fx, &format!("{m}-12"), -*amt, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("gr-{i}"));
+            add(
+                &fx,
+                &format!("{m}-12"),
+                -*amt,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("gr-{i}"),
+            );
         }
-        add(&fx, "2025-10-12", -10_500, Some(fx.m_grocer), Some(fx.groceries), "costco", "gr-4");
+        add(
+            &fx,
+            "2025-10-12",
+            -10_500,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "gr-4",
+        );
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 20).unwrap();
         let insights = compute_insights(&fx.db, as_of, None, false, 90_000).unwrap();
@@ -1107,13 +1414,53 @@ mod tests {
         let food_parent = fx.db.find_category_by_path("Food").unwrap().unwrap().id;
         // Baseline: groceries $100 + dining $50 monthly at Food children.
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
-            add(&fx, &format!("{m}-07"), -5_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("d-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-07"),
+                -5_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("d-{m}"),
+            );
         }
         // October so far (day 15): dining $60 (ahead of usual $50), shopping $30.
-        add(&fx, "2025-10-05", -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
-        add(&fx, "2025-10-07", -6_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", "d-oct");
-        add(&fx, "2025-10-09", -3_000, Some(fx.m_shop), Some(fx.shopping), "mall store", "s-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -10_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
+        add(
+            &fx,
+            "2025-10-07",
+            -6_000,
+            Some(fx.m_cafe),
+            Some(fx.dining),
+            "local cafe",
+            "d-oct",
+        );
+        add(
+            &fx,
+            "2025-10-09",
+            -3_000,
+            Some(fx.m_shop),
+            Some(fx.shopping),
+            "mall store",
+            "s-oct",
+        );
 
         // Budget on the PARENT Food category rolls up groceries + dining.
         fx.db.upsert_budget(food_parent, 16_000).unwrap();
@@ -1126,7 +1473,10 @@ mod tests {
         let statuses = compute_budget_status(&fx.db, as_of, None, false).unwrap();
         assert_eq!(statuses.len(), 3);
 
-        let food = statuses.iter().find(|s| s.category_id == food_parent).unwrap();
+        let food = statuses
+            .iter()
+            .find(|s| s.category_id == food_parent)
+            .unwrap();
         // $100 groceries + $60 dining month-to-date.
         assert_eq!(food.spent_cents, 16_000);
         assert_eq!(food.budget_cents, 16_000);
@@ -1134,12 +1484,18 @@ mod tests {
         // projected = 160 + max(0, 150 - 150) = 160 <= 160 budget -> OnTrack (not over).
         assert_eq!(food.state, BudgetState::OnTrack);
 
-        let dining = statuses.iter().find(|s| s.category_id == fx.dining).unwrap();
+        let dining = statuses
+            .iter()
+            .find(|s| s.category_id == fx.dining)
+            .unwrap();
         assert_eq!(dining.spent_cents, 6_000);
         // spent $60 > $55 budget -> Over.
         assert_eq!(dining.state, BudgetState::Over);
 
-        let shopping = statuses.iter().find(|s| s.category_id == fx.shopping).unwrap();
+        let shopping = statuses
+            .iter()
+            .find(|s| s.category_id == fx.shopping)
+            .unwrap();
         assert_eq!(shopping.state, BudgetState::OnTrack);
         assert!((shopping.pct_used - 30.0).abs() < 0.01);
 
@@ -1161,7 +1517,15 @@ mod tests {
     fn budget_status_linear_projection_without_baseline() {
         let fx = setup();
         // Only the current (partial) month — no baseline months at all.
-        add(&fx, "2025-10-05", -15_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -15_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         fx.db.upsert_budget(fx.groceries, 20_000).unwrap();
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
@@ -1177,11 +1541,35 @@ mod tests {
     fn budget_status_nets_refunds_and_flags_over() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
         }
-        add(&fx, "2025-10-05", -22_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -22_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         // Refund nets against the same category: 220 - 30 = 190 spent.
-        add(&fx, "2025-10-10", 3_000, Some(fx.m_grocer), Some(fx.groceries), "costco refund", "r-oct");
+        add(
+            &fx,
+            "2025-10-10",
+            3_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco refund",
+            "r-oct",
+        );
         fx.db.upsert_budget(fx.groceries, 15_000).unwrap();
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
@@ -1194,10 +1582,34 @@ mod tests {
     fn suggest_budgets_rounds_up_and_excludes_budgeted() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_500, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
-            add(&fx, &format!("{m}-07"), -2_000, Some(fx.m_cafe), Some(fx.dining), "local cafe", &format!("d-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_500,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
+            add(
+                &fx,
+                &format!("{m}-07"),
+                -2_000,
+                Some(fx.m_cafe),
+                Some(fx.dining),
+                "local cafe",
+                &format!("d-{m}"),
+            );
         }
-        add(&fx, "2025-10-05", -10_500, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -10_500,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         fx.db.upsert_budget(fx.dining, 5_000).unwrap();
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
@@ -1219,8 +1631,24 @@ mod tests {
     #[test]
     fn suggest_budgets_empty_without_two_baseline_months() {
         let fx = setup();
-        add(&fx, "2025-09-05", -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-sep");
-        add(&fx, "2025-10-05", -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-09-05",
+            -10_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-sep",
+        );
+        add(
+            &fx,
+            "2025-10-05",
+            -10_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
         assert!(suggest_budgets(&fx.db, as_of, 5).unwrap().is_empty());
     }
@@ -1229,13 +1657,37 @@ mod tests {
     fn budget_insights_dedupe_against_category_above_usual() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
         }
         // Groceries at $190 to-date vs typical $100 -> a $90 excess that would
         // normally surface CategoryAboveUsual (charges are normal-sized, so no
         // one-off anomaly can mask the assertion).
-        add(&fx, "2025-10-05", -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct1");
-        add(&fx, "2025-10-10", -9_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct2");
+        add(
+            &fx,
+            "2025-10-05",
+            -10_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct1",
+        );
+        add(
+            &fx,
+            "2025-10-10",
+            -9_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct2",
+        );
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();
 
         // Sanity check: without a budget, CategoryAboveUsual does fire here.
@@ -1266,16 +1718,36 @@ mod tests {
                 )
             })
             .collect();
-        assert!(cat_hits.is_empty(), "should be suppressed: {:?}", cat_hits.iter().map(|i| &i.title).collect::<Vec<_>>());
+        assert!(
+            cat_hits.is_empty(),
+            "should be suppressed: {:?}",
+            cat_hits.iter().map(|i| &i.title).collect::<Vec<_>>()
+        );
     }
 
     #[test]
     fn budget_over_insight_reports_spent_minus_budget() {
         let fx = setup();
         for m in ["2025-07", "2025-08", "2025-09"] {
-            add(&fx, &format!("{m}-05"), -10_000, Some(fx.m_grocer), Some(fx.groceries), "costco", &format!("g-{m}"));
+            add(
+                &fx,
+                &format!("{m}-05"),
+                -10_000,
+                Some(fx.m_grocer),
+                Some(fx.groceries),
+                "costco",
+                &format!("g-{m}"),
+            );
         }
-        add(&fx, "2025-10-05", -25_000, Some(fx.m_grocer), Some(fx.groceries), "costco", "g-oct");
+        add(
+            &fx,
+            "2025-10-05",
+            -25_000,
+            Some(fx.m_grocer),
+            Some(fx.groceries),
+            "costco",
+            "g-oct",
+        );
         fx.db.upsert_budget(fx.groceries, 20_000).unwrap();
 
         let as_of = NaiveDate::from_ymd_opt(2025, 10, 15).unwrap();

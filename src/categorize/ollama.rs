@@ -103,7 +103,10 @@ impl OllamaClient {
         let validated = config.validate_ollama_url()?;
         let base_url = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(config.ollama_timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new().timeout(timeout).redirects(0).build();
+        let agent = ureq::AgentBuilder::new()
+            .timeout(timeout)
+            .redirects(0)
+            .build();
 
         Ok(Self {
             base_url,
@@ -224,8 +227,7 @@ impl OllamaClient {
         }
 
         let system_prompt = build_classify_system_prompt();
-        let user_payload =
-            build_classify_user_payload(items, categories, examples, corrections)?;
+        let user_payload = build_classify_user_payload(items, categories, examples, corrections)?;
         let schema = build_classify_json_schema(categories);
 
         let chat_url = format!("{}/api/chat", self.base_url);
@@ -430,7 +432,9 @@ pub(crate) fn parse_and_validate_classify_response(
 const MAX_LLM_TEXT_CHARS: usize = 240;
 
 /// Decode a JSON body through `into_string`, which caps responses at 10 MB (`into_json` is unbounded).
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(resp: ureq::Response) -> std::io::Result<T> {
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
+    resp: ureq::Response,
+) -> std::io::Result<T> {
     let body = resp.into_string()?;
     serde_json::from_str(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
@@ -527,8 +531,8 @@ mod tests {
             ]
         }
         ```"#;
-        let out = parse_and_validate_classify_response(valid_json, &categories, &allowed_txns)
-            .unwrap();
+        let out =
+            parse_and_validate_classify_response(valid_json, &categories, &allowed_txns).unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].category_id, 10);
         assert_eq!(out[0].confidence, 1.0);
@@ -539,8 +543,9 @@ mod tests {
                 {"txn_id": 1, "merchant": "Evil", "category_id": 9999, "confidence": 0.99, "reason": "Injected"}
             ]
         }"#;
-        let err = parse_and_validate_classify_response(invalid_cat_json, &categories, &allowed_txns)
-            .unwrap_err();
+        let err =
+            parse_and_validate_classify_response(invalid_cat_json, &categories, &allowed_txns)
+                .unwrap_err();
         assert!(matches!(err, FinanceError::Ollama(_)));
 
         // Partial batch tolerance: 1 bad category_id does not discard valid items in the same batch.
@@ -587,8 +592,8 @@ mod tests {
         let allowed_txns: HashSet<i64> = [42].into_iter().collect();
 
         let with_think = "<think>\nNoode House is a typo for Noodle House.\n</think>\n```json\n{\"classifications\":[{\"txn_id\":42,\"merchant\":\"Noode House\",\"category_id\":11,\"confidence\":0.91,\"reason\":\"Noodle restaurant\"}]}\n```";
-        let out = parse_and_validate_classify_response(with_think, &categories, &allowed_txns)
-            .unwrap();
+        let out =
+            parse_and_validate_classify_response(with_think, &categories, &allowed_txns).unwrap();
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].txn_id, 42);
         assert_eq!(out[0].category_id, 11);

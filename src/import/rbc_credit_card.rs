@@ -1,5 +1,5 @@
 use crate::error::{FinanceError, Result};
-use crate::import::pdf::{PdfDocumentData, group_spans_into_rows, PdfRow, PositionedSpan};
+use crate::import::pdf::{group_spans_into_rows, PdfDocumentData, PdfRow, PositionedSpan};
 use crate::import::{
     assign_year_with_rollover, collapse_whitespace, extract_month_days, normalize_sign,
     parse_pdf_money_cents, parse_statement_period, DetectedAccount, ParserInput, RawTransaction,
@@ -200,12 +200,12 @@ impl StatementParser for RbcCreditCardParser {
                 let post_md = extract_month_days(&post_date_parts.join(" "));
 
                 let (txn_date_opt, post_date_opt) = if cols.post_date_x.is_some() {
-                    let td = txn_md
-                        .first()
-                        .and_then(|&(m, d)| assign_year_with_rollover(m, d, period_start, period_end));
-                    let pd = post_md
-                        .first()
-                        .and_then(|&(m, d)| assign_year_with_rollover(m, d, period_start, period_end));
+                    let td = txn_md.first().and_then(|&(m, d)| {
+                        assign_year_with_rollover(m, d, period_start, period_end)
+                    });
+                    let pd = post_md.first().and_then(|&(m, d)| {
+                        assign_year_with_rollover(m, d, period_start, period_end)
+                    });
                     if td.is_none() && txn_md.is_empty() && pd.is_some() {
                         // Single date printed in posting date column (e.g., Interest Charge)
                         (pd, None)
@@ -213,12 +213,12 @@ impl StatementParser for RbcCreditCardParser {
                         (td, pd)
                     }
                 } else {
-                    let td = txn_md
-                        .first()
-                        .and_then(|&(m, d)| assign_year_with_rollover(m, d, period_start, period_end));
-                    let pd = txn_md
-                        .get(1)
-                        .and_then(|&(m, d)| assign_year_with_rollover(m, d, period_start, period_end));
+                    let td = txn_md.first().and_then(|&(m, d)| {
+                        assign_year_with_rollover(m, d, period_start, period_end)
+                    });
+                    let pd = txn_md.get(1).and_then(|&(m, d)| {
+                        assign_year_with_rollover(m, d, period_start, period_end)
+                    });
                     (td, pd)
                 };
 
@@ -452,8 +452,7 @@ fn detect_right_panel_x_max(pages_rows: &[Vec<PdfRow>]) -> f32 {
                         || s_low.contains("statement summary")
                         || s_low.contains("calculating your")
                     {
-                        panel_header_x =
-                            Some(panel_header_x.map_or(span.x, |cur| cur.min(span.x)));
+                        panel_header_x = Some(panel_header_x.map_or(span.x, |cur| cur.min(span.x)));
                     }
                 }
             }
@@ -488,8 +487,7 @@ fn detect_card_header_row(row: &PdfRow) -> Option<CardColumns> {
         if (s_low.contains("transaction") || s_low == "date") && !seen_first_date {
             cols.txn_date_x = span.x;
             seen_first_date = true;
-        } else if s_low.contains("posting") || (s_low == "date" && seen_first_date && !found_post)
-        {
+        } else if s_low.contains("posting") || (s_low == "date" && seen_first_date && !found_post) {
             cols.post_date_x = Some(span.x);
             found_post = true;
         } else if s_low.contains("description") || s_low.contains("activity") {
@@ -556,20 +554,31 @@ fn extract_card_balances(pages_rows: &[Vec<PdfRow>]) -> (Option<i64>, Option<i64
         for (idx, row) in page.iter().enumerate() {
             let lower = row.text().to_ascii_lowercase();
             if prev_bal.is_none()
-                && (lower.contains("previous balance") || lower.contains("previous statement balance") || lower.contains("previous account balance"))
+                && (lower.contains("previous balance")
+                    || lower.contains("previous statement balance")
+                    || lower.contains("previous account balance"))
             {
                 prev_bal = find_balance_amount_near_label(
                     page,
                     idx,
-                    &["previous balance", "previous statement balance", "previous account balance"],
+                    &[
+                        "previous balance",
+                        "previous statement balance",
+                        "previous account balance",
+                    ],
                 );
             }
             if new_bal.is_none()
-                && (lower.contains("new balance") || lower.contains("total balance") || lower.contains("total account balance"))
+                && (lower.contains("new balance")
+                    || lower.contains("total balance")
+                    || lower.contains("total account balance"))
                 && !lower.contains("calculating your")
             {
-                new_bal =
-                    find_balance_amount_near_label(page, idx, &["new balance", "total balance", "total account balance"]);
+                new_bal = find_balance_amount_near_label(
+                    page,
+                    idx,
+                    &["new balance", "total balance", "total account balance"],
+                );
             }
         }
     }
@@ -594,7 +603,13 @@ fn find_balance_amount_near_label(
         .spans
         .iter()
         .filter(|s| s.x >= label_x)
-        .filter(|s| if in_right_panel { s.x >= 380.0 } else { s.x < 420.0 })
+        .filter(|s| {
+            if in_right_panel {
+                s.x >= 380.0
+            } else {
+                s.x < 420.0
+            }
+        })
         .filter(|s| parse_pdf_money_cents(&s.text).is_some())
         .collect();
 
@@ -609,7 +624,11 @@ fn find_balance_amount_near_label(
         }
         for s in &next_row.spans {
             if s.x >= label_x - 20.0
-                && (if in_right_panel { s.x >= 380.0 } else { s.x < 420.0 })
+                && (if in_right_panel {
+                    s.x >= 380.0
+                } else {
+                    s.x < 420.0
+                })
             {
                 if let Some(cents) = parse_pdf_money_cents(&s.text) {
                     return Some(cents);
@@ -704,8 +723,14 @@ mod tests {
         assert_eq!(res.account.institution, "RBC");
         assert_eq!(res.account.account_type, AccountType::CreditCard);
         assert_eq!(res.account.last4, "5678");
-        assert_eq!(res.period_start, NaiveDate::from_ymd_opt(2023, 12, 18).unwrap());
-        assert_eq!(res.period_end, NaiveDate::from_ymd_opt(2024, 1, 17).unwrap());
+        assert_eq!(
+            res.period_start,
+            NaiveDate::from_ymd_opt(2023, 12, 18).unwrap()
+        );
+        assert_eq!(
+            res.period_end,
+            NaiveDate::from_ymd_opt(2024, 1, 17).unwrap()
+        );
         assert_eq!(res.opening_cents, Some(100_000));
         assert_eq!(res.closing_cents, Some(66_250));
         assert!(res.reconciled);
@@ -715,7 +740,10 @@ mod tests {
         // Purchase -> negative cents, 23-digit reference separated from description
         let t0 = &res.transactions[0];
         assert_eq!(t0.txn_date, NaiveDate::from_ymd_opt(2023, 12, 20).unwrap());
-        assert_eq!(t0.post_date, Some(NaiveDate::from_ymd_opt(2023, 12, 22).unwrap()));
+        assert_eq!(
+            t0.post_date,
+            Some(NaiveDate::from_ymd_opt(2023, 12, 22).unwrap())
+        );
         assert_eq!(t0.amount_cents, -12_050);
         assert_eq!(t0.reference.as_deref(), Some("74512343295001234567890"));
         assert!(!t0.raw_description.contains("74512343295001234567890"));
@@ -728,7 +756,10 @@ mod tests {
         // Second cardholder across Dec -> Jan rollover with wrapped city line + 23-digit ref
         let t2 = &res.transactions[2];
         assert_eq!(t2.txn_date, NaiveDate::from_ymd_opt(2024, 1, 3).unwrap());
-        assert_eq!(t2.post_date, Some(NaiveDate::from_ymd_opt(2024, 1, 5).unwrap()));
+        assert_eq!(
+            t2.post_date,
+            Some(NaiveDate::from_ymd_opt(2024, 1, 5).unwrap())
+        );
         assert_eq!(t2.amount_cents, -4_200);
         assert_eq!(t2.raw_description, "STARBUCKS COFFEE #4012 TORONTO ON");
         assert_eq!(t2.reference.as_deref(), Some("74512344005009876543210"));
@@ -764,14 +795,20 @@ mod tests {
         let input = ParserInput::from_bytes("rbc_avion_partial.pdf", pdf);
         let res = RbcCreditCardParser.parse(&input).unwrap();
         assert_eq!(res.transactions.len(), 1);
-        assert!(res
-            .warnings
-            .iter()
-            .any(|w| w.contains("no amount") && w.contains("page 1")), "{:?}", res.warnings);
-        assert!(res
-            .warnings
-            .iter()
-            .any(|w| w.contains("no date") && w.contains("page 1")), "{:?}", res.warnings);
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.contains("no amount") && w.contains("page 1")),
+            "{:?}",
+            res.warnings
+        );
+        assert!(
+            res.warnings
+                .iter()
+                .any(|w| w.contains("no date") && w.contains("page 1")),
+            "{:?}",
+            res.warnings
+        );
     }
 
     #[test]

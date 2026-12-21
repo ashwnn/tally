@@ -157,32 +157,33 @@ mod tests {
             .unwrap()
             .unwrap();
 
-        let add = |account_id: i64, date: &str, amt: i64, cat_id: i64, tg: Option<&str>, fp: &str| {
-            db.insert_transaction_dedup(&NewTransaction {
-                account_id,
-                statement_id: None,
-                txn_date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
-                post_date: None,
-                amount_cents: amt,
-                raw_description: fp.to_string(),
-                clean_description: fp.to_string(),
-                merchant_id: None,
-                category_id: Some(cat_id),
-                category_source: CategorySource::User,
-                confidence: 1.0,
-                transfer_group_id: tg.map(|s| s.to_string()),
-                fingerprint: fp.to_string(),
-                reference: None,
-                fx_amount: None,
-                fx_currency: None,
-                source_page: None,
-                source_line: None,
-                merchant_city: None,
-                merchant_province: None,
-                merchant_country: None,
-            })
-            .unwrap();
-        };
+        let add =
+            |account_id: i64, date: &str, amt: i64, cat_id: i64, tg: Option<&str>, fp: &str| {
+                db.insert_transaction_dedup(&NewTransaction {
+                    account_id,
+                    statement_id: None,
+                    txn_date: NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap(),
+                    post_date: None,
+                    amount_cents: amt,
+                    raw_description: fp.to_string(),
+                    clean_description: fp.to_string(),
+                    merchant_id: None,
+                    category_id: Some(cat_id),
+                    category_source: CategorySource::User,
+                    confidence: 1.0,
+                    transfer_group_id: tg.map(|s| s.to_string()),
+                    fingerprint: fp.to_string(),
+                    reference: None,
+                    fx_amount: None,
+                    fx_currency: None,
+                    source_page: None,
+                    source_line: None,
+                    merchant_city: None,
+                    merchant_province: None,
+                    merchant_country: None,
+                })
+                .unwrap();
+            };
 
         // 2025-01: income $5,000, rent $2,000 (essential), dining $500 (discretionary), transfer $1,000 (excluded)
         add(chq.id, "2025-01-01", 500_000, payroll.id, None, "p1");
@@ -253,7 +254,10 @@ mod tests {
             .find_category_by_path("Shopping > General Shopping")
             .unwrap()
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
 
         let add = |account_id: i64, date: &str, amt: i64, cat_id: Option<i64>, fp: &str| {
             db.insert_transaction_dedup(&NewTransaction {

@@ -264,8 +264,10 @@ where
     let compiled_rules = CompiledRules::compile(&all_rules);
     let categories = db.list_categories()?;
     let cat_display = db.category_display_map()?;
-    let cat_path_to_id: HashMap<String, i64> =
-        cat_display.iter().map(|(&id, name)| (name.clone(), id)).collect();
+    let cat_path_to_id: HashMap<String, i64> = cat_display
+        .iter()
+        .map(|(&id, name)| (name.clone(), id))
+        .collect();
     let valid_cat_ids: HashSet<i64> = categories.iter().map(|c| c.id).collect();
     let mut merchants = db.list_merchants()?;
     let mut exact_merchants = HashMap::new();
@@ -288,12 +290,12 @@ where
         let sp = SavepointGuard::begin(db, "lfm_cat_det")?;
         for (idx, mut txn) in targets.drain(..).enumerate() {
             let resolved_merchant = step1_clean_and_resolve_merchant(
-                db, &mut txn, &mut merchants, &mut exact_merchants,
+                db,
+                &mut txn,
+                &mut merchants,
+                &mut exact_merchants,
             )?;
-            updated_merchant_map.insert(
-                txn.id,
-                (txn.merchant_id, txn.clean_description.clone()),
-            );
+            updated_merchant_map.insert(txn.id, (txn.merchant_id, txn.clean_description.clone()));
 
             let merchant_name = resolved_merchant
                 .as_ref()
@@ -550,8 +552,7 @@ where
     let mut llm_results: HashMap<i64, LlmClassifyOutput> = HashMap::new();
     if let Some(ref backend) = llm_backend {
         if !after_embedding.is_empty() {
-            let parent_ids: HashSet<i64> =
-                categories.iter().filter_map(|c| c.parent_id).collect();
+            let parent_ids: HashSet<i64> = categories.iter().filter_map(|c| c.parent_id).collect();
             let mut llm_categories: Vec<(i64, String)> = categories
                 .iter()
                 .filter(|c| !parent_ids.contains(&c.id))
@@ -673,10 +674,7 @@ where
                                         }
                                     }
                                     Err(sub_err) => {
-                                        log::warn!(
-                                            "LLM retry half-chunk failed: {}",
-                                            sub_err
-                                        );
+                                        log::warn!("LLM retry half-chunk failed: {}", sub_err);
                                     }
                                 }
                             }
@@ -710,9 +708,11 @@ where
         });
         let micro_model = InAppMicroModel::train(db)?;
         for (idx, txn) in needs_micro.into_iter().enumerate() {
-            if let Some(pred) =
-                micro_model.predict(&txn.raw_description, &txn.clean_description, txn.amount_cents)
-            {
+            if let Some(pred) = micro_model.predict(
+                &txn.raw_description,
+                &txn.clean_description,
+                txn.amount_cents,
+            ) {
                 if valid_cat_ids.contains(&pred.category_id) && pred.confidence >= 0.45 {
                     micro_predictions.insert(txn.id, pred);
                 }
@@ -973,7 +973,9 @@ fn replace_or_push_merchant(
     exact_merchants: &mut HashMap<String, usize>,
     merchant: &Merchant,
 ) {
-    let position = merchants.iter().position(|existing| existing.id == merchant.id);
+    let position = merchants
+        .iter()
+        .position(|existing| existing.id == merchant.id);
     let index = if let Some(position) = position {
         merchants[position] = merchant.clone();
         position
@@ -1012,7 +1014,11 @@ fn compute_missing_merchant_embeddings(
         .iter()
         .any(|m| m.embedding.as_ref().is_some_and(|e| !e.is_empty()));
     let backend_dim = if has_stored {
-        backend.embed("merchant").ok().map(|v| v.len()).filter(|&n| n > 0)
+        backend
+            .embed("merchant")
+            .ok()
+            .map(|v| v.len())
+            .filter(|&n| n > 0)
     } else {
         None
     };
@@ -1060,7 +1066,9 @@ fn format_location(txn: &Transaction) -> Option<String> {
 type RecurrenceKey = String;
 type RecurrenceEntry = (i64, NaiveDate, i64);
 
-fn build_recurrence_index(views: &[TransactionView]) -> HashMap<RecurrenceKey, Vec<RecurrenceEntry>> {
+fn build_recurrence_index(
+    views: &[TransactionView],
+) -> HashMap<RecurrenceKey, Vec<RecurrenceEntry>> {
     let mut index: HashMap<RecurrenceKey, Vec<RecurrenceEntry>> = HashMap::new();
     for v in views {
         let key = recurrence_key(&v.txn);
@@ -1178,10 +1186,34 @@ fn build_raw_hint(txn: &Transaction) -> Option<String> {
         .collect();
 
     const NOISE_TOKENS: &[&str] = &[
-        "pos", "purchase", "debit", "interac", "card", "inc", "ltd", "llc", "corp",
-        "canada", "can", "usa", "vancouver", "toronto", "burnaby", "surrey",
-        "richmond", "calgary", "edmonton", "montreal", "ottawa", "victoria",
-        "mississauga", "coquitlam", "langley", "downtown", "north", "west",
+        "pos",
+        "purchase",
+        "debit",
+        "interac",
+        "card",
+        "inc",
+        "ltd",
+        "llc",
+        "corp",
+        "canada",
+        "can",
+        "usa",
+        "vancouver",
+        "toronto",
+        "burnaby",
+        "surrey",
+        "richmond",
+        "calgary",
+        "edmonton",
+        "montreal",
+        "ottawa",
+        "victoria",
+        "mississauga",
+        "coquitlam",
+        "langley",
+        "downtown",
+        "north",
+        "west",
     ];
 
     let has_extra_signal = raw
@@ -1202,16 +1234,28 @@ fn build_raw_hint(txn: &Transaction) -> Option<String> {
 const COLD_START_FEW_SHOT_ANCHORS: &[(&str, &str, &str)] = &[
     ("Noode House", "-$21.50", "Food > Restaurants"),
     ("BC Liquor", "-$42.50", "Entertainment > Alcohol & Cannabis"),
-    ("Value Buds Cannabis", "-$32.00", "Entertainment > Alcohol & Cannabis"),
+    (
+        "Value Buds Cannabis",
+        "-$32.00",
+        "Entertainment > Alcohol & Cannabis",
+    ),
     ("Costco Gas", "-$78.40", "Transportation > Gas & Parking"),
     ("Costco", "-$184.20", "Shopping > General Shopping"),
     ("Amazon Prime", "-$11.19", "Entertainment > Subscriptions"),
     ("Amazon", "-$54.99", "Shopping > General Shopping"),
     ("Save-On-Foods", "-$94.20", "Food > Groceries"),
     ("JJ Bean Coffee", "-$6.25", "Food > Coffee & Cafes"),
-    ("Pacific Dental Clinic", "-$245.00", "Health > Pharmacy & Medical"),
+    (
+        "Pacific Dental Clinic",
+        "-$245.00",
+        "Health > Pharmacy & Medical",
+    ),
     ("The Home Depot", "-$112.40", "Housing > Home Maintenance"),
-    ("Wealthsimple TFSA", "-$500.00", "Savings > Investments & Contributions"),
+    (
+        "Wealthsimple TFSA",
+        "-$500.00",
+        "Savings > Investments & Contributions",
+    ),
 ];
 
 fn pick_few_shot_examples(
@@ -1357,8 +1401,7 @@ fn pick_few_shot_examples(
             if examples.len() >= 12 {
                 break;
             }
-            let Some(&(cat_id, ref cat_name)) =
-                cat_path_to_id.get(&cat_path.to_ascii_lowercase())
+            let Some(&(cat_id, ref cat_name)) = cat_path_to_id.get(&cat_path.to_ascii_lowercase())
             else {
                 continue;
             };
@@ -1577,6 +1620,7 @@ mod tests {
     use super::*;
     use crate::models::RuleMatchType;
 
+    #[allow(clippy::too_many_arguments)]
     fn insert_test_txn(
         db: &Database,
         account_id: i64,
@@ -1599,7 +1643,11 @@ mod tests {
             merchant_id: None,
             category_id,
             category_source: source,
-            confidence: if source == CategorySource::User { 1.0 } else { 0.0 },
+            confidence: if source == CategorySource::User {
+                1.0
+            } else {
+                0.0
+            },
             transfer_group_id: None,
             fingerprint: fp.to_string(),
             reference: None,
@@ -1646,9 +1694,7 @@ mod tests {
         .unwrap();
 
         // 2. Merchant memory for "Jerusalem Shawarma" -> Food > Restaurants
-        let shawarma_m = db
-            .upsert_merchant("Jerusalem Shawarma", None)
-            .unwrap();
+        let shawarma_m = db.upsert_merchant("Jerusalem Shawarma", None).unwrap();
         db.set_merchant_default_category(shawarma_m.id, restaurants_cat.id)
             .unwrap();
 
@@ -1763,7 +1809,10 @@ mod tests {
             run_categorization_cascade(&db, &cfg, Some(&[t_user_manual]), false).unwrap();
         assert_eq!(rerun_stats.total, 0);
         assert_eq!(
-            db.get_transaction(t_user_manual).unwrap().unwrap().category_id,
+            db.get_transaction(t_user_manual)
+                .unwrap()
+                .unwrap()
+                .category_id,
             Some(fitness_cat.id)
         );
     }
@@ -1808,7 +1857,9 @@ mod tests {
         db.update_transaction_merchant(t2_id, m.id, "Custom Streaming Co")
             .unwrap();
 
-        let views = db.query_transactions(&TransactionFilter::default()).unwrap();
+        let views = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
         let idx = build_recurrence_index(&views);
         let t2 = db.get_transaction(t2_id).unwrap().unwrap();
         let hint = detect_recurring_hint(&t2, &idx).unwrap();
@@ -2081,9 +2132,11 @@ mod tests {
     #[test]
     fn cascade_rejects_non_loopback_ollama_when_enabled() {
         let db = Database::open_in_memory().unwrap();
-        let mut cfg = AppConfig::default();
-        cfg.ollama_url = "https://remote-llm.example.com".into();
-        cfg.allow_non_loopback_ollama = false;
+        let cfg = AppConfig {
+            ollama_url: "https://remote-llm.example.com".into(),
+            allow_non_loopback_ollama: false,
+            ..Default::default()
+        };
 
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
@@ -2115,8 +2168,10 @@ mod tests {
         assert!(!is_tiny_model_name("qwen2.5-3b-instruct-q4_k_m.gguf"));
         assert!(!is_tiny_model_name("llama-3.2-11b-instruct.gguf"));
 
-        let mut cfg = AppConfig::default();
-        cfg.llm_batch_size = 25;
+        let cfg = AppConfig {
+            llm_batch_size: 25,
+            ..Default::default()
+        };
         let tiny_client = LlamaOpenAiClient::new(
             "http://127.0.0.1:11435",
             Some("qwen2.5-1.5b-instruct-q4_k_m.gguf".into()),
@@ -2142,10 +2197,18 @@ mod tests {
         let cat_display = db.category_display_map().unwrap();
         let empty_user_few_shots = pick_few_shot_examples(&[], &[], &[], &[], &[], &cat_display);
         assert_eq!(empty_user_few_shots.len(), 12);
-        assert!(empty_user_few_shots.iter().any(|e| e.merchant == "Noode House"));
-        assert!(empty_user_few_shots.iter().any(|e| e.merchant == "BC Liquor"));
-        assert!(empty_user_few_shots.iter().any(|e| e.merchant == "Value Buds Cannabis"));
-        assert!(empty_user_few_shots.iter().any(|e| e.merchant == "Amazon Prime"));
+        assert!(empty_user_few_shots
+            .iter()
+            .any(|e| e.merchant == "Noode House"));
+        assert!(empty_user_few_shots
+            .iter()
+            .any(|e| e.merchant == "BC Liquor"));
+        assert!(empty_user_few_shots
+            .iter()
+            .any(|e| e.merchant == "Value Buds Cannabis"));
+        assert!(empty_user_few_shots
+            .iter()
+            .any(|e| e.merchant == "Amazon Prime"));
 
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
@@ -2190,22 +2253,44 @@ mod tests {
         let acc = db
             .upsert_account("Amex", AccountType::ChargeCard, "1004", None, "CAD")
             .unwrap();
-        let user_cat = db.find_category_by_path("Housing > Utilities").unwrap().unwrap();
+        let user_cat = db
+            .find_category_by_path("Housing > Utilities")
+            .unwrap()
+            .unwrap();
         let d = NaiveDate::from_ymd_opt(2025, 6, 10).unwrap();
         let t_rule = insert_test_txn(
-            &db, acc.id, d, -575, "STARBUCKS #1234 VANCOUVER BC", "STARBUCKS #1234 VANCOUVER BC",
-            CategorySource::Uncategorized, None, "fp-race-1",
+            &db,
+            acc.id,
+            d,
+            -575,
+            "STARBUCKS #1234 VANCOUVER BC",
+            "STARBUCKS #1234 VANCOUVER BC",
+            CategorySource::Uncategorized,
+            None,
+            "fp-race-1",
         );
         let t_unknown = insert_test_txn(
-            &db, acc.id, d, -1234, "ZXQV PLORT 77", "ZXQV PLORT 77",
-            CategorySource::Uncategorized, None, "fp-race-2",
+            &db,
+            acc.id,
+            d,
+            -1234,
+            "ZXQV PLORT 77",
+            "ZXQV PLORT 77",
+            CategorySource::Uncategorized,
+            None,
+            "fp-race-2",
         );
 
         run_categorization_cascade_with_progress(&db, &cfg, None, false, |p| {
             if p.phase == "deterministic" && p.current == 0 {
                 for id in [t_rule, t_unknown] {
                     db.update_transaction_category(
-                        id, Some(user_cat.id), CategorySource::User, 1.0, false, None,
+                        id,
+                        Some(user_cat.id),
+                        CategorySource::User,
+                        1.0,
+                        false,
+                        None,
                     )
                     .unwrap();
                 }
@@ -2238,7 +2323,10 @@ mod tests {
         assert_eq!(report.correct, 1);
         assert_eq!(db.list_accounts().unwrap().len(), accounts_before);
         assert_eq!(db.list_merchants().unwrap().len(), merchants_before);
-        assert!(db.query_transactions(&TransactionFilter::default()).unwrap().is_empty());
+        assert!(db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap()
+            .is_empty());
     }
 
     #[test]
@@ -2260,17 +2348,33 @@ mod tests {
         };
         let involved = HashSet::new();
         assert!(merchant_needs_embedding(&m(None), &involved, Some(3)));
-        assert!(!merchant_needs_embedding(&m(Some(vec![1.0, 0.0, 0.0])), &involved, Some(3)));
-        assert!(merchant_needs_embedding(&m(Some(vec![1.0, 0.0])), &involved, Some(3)));
+        assert!(!merchant_needs_embedding(
+            &m(Some(vec![1.0, 0.0, 0.0])),
+            &involved,
+            Some(3)
+        ));
+        assert!(merchant_needs_embedding(
+            &m(Some(vec![1.0, 0.0])),
+            &involved,
+            Some(3)
+        ));
         assert!(merchant_needs_embedding(&m(Some(vec![])), &involved, None));
-        assert!(!merchant_needs_embedding(&m(Some(vec![1.0, 0.0])), &involved, None));
+        assert!(!merchant_needs_embedding(
+            &m(Some(vec![1.0, 0.0])),
+            &involved,
+            None
+        ));
     }
 
     #[test]
     fn few_shot_and_corrections_skip_unknown_categories() {
         let db = Database::open_in_memory().unwrap();
         let cat_display = db.category_display_map().unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap().id;
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap()
+            .id;
         let missing = cat_display.keys().max().unwrap() + 1000;
         let now = chrono::Utc::now();
         let ex = |id: i64, cat: i64| LlmLearningExample {
@@ -2296,7 +2400,9 @@ mod tests {
             recurring_hint: None,
         }];
         let shots = pick_few_shot_examples(&inputs, &[], &learning, &[], &[], &cat_display);
-        assert!(shots.iter().all(|e| cat_display.contains_key(&e.category_id)));
+        assert!(shots
+            .iter()
+            .all(|e| cat_display.contains_key(&e.category_id)));
         assert!(shots.iter().any(|e| e.category_id == groceries));
         let corrections = pick_learned_corrections(&inputs, &learning, &cat_display);
         assert_eq!(corrections.len(), 1);

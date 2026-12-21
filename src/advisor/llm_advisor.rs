@@ -116,17 +116,23 @@ struct FactsBundle {
 
 const ADVISOR_DISCLAIMER: &str = "Disclaimer: This is a planning aid based solely on your local ledger, not licensed financial advice. Registered account room (TFSA/RRSP/FHSA) and tax effects are user-entered and not automatically modeled.";
 
-static ISO_DATE_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?\b").unwrap());
-static ORDINAL_RE: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)\b\d+(?:st|nd|rd|th)\b").unwrap());
+static ISO_DATE_RE: Lazy<Regex> = Lazy::new(|| {
+    Regex::new(r"\b(?:19|20)\d{2}-(?:0[1-9]|1[0-2])(?:-(?:0[1-9]|[12]\d|3[01]))?\b").unwrap()
+});
+static ORDINAL_RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"(?i)\b\d+(?:st|nd|rd|th)\b").unwrap());
 static LIST_BULLET_RE: Lazy<Regex> =
     Lazy::new(|| Regex::new(r"^(?:\s*#+\s*)?\s*\d+[.)]\s+").unwrap());
 static CURRENCY_OR_PCT_IN_STR_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"[+-]?\$[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?%").unwrap()
+    Regex::new(
+        r"[+-]?\$[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?%",
+    )
+    .unwrap()
 });
 static NUMERIC_TOKEN_RE: Lazy<Regex> = Lazy::new(|| {
-    Regex::new(r"[+-]?\$[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?%?").unwrap()
+    Regex::new(
+        r"[+-]?\$[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?|[+-]?[0-9]+(?:,[0-9]{3})*(?:\.[0-9]+)?%?",
+    )
+    .unwrap()
 });
 
 /// Loopback-only chat backend for advisor phrasing, honoring the configured AI backend mode.
@@ -294,9 +300,8 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
         // Strip leading list bullet such as "1. " or "2) "
         let line = LIST_BULLET_RE.replace(raw_line, "");
         // Mask ordinals (e.g. "1st", "2nd") with spaces so their indices aren't affected
-        let line_no_ord = ORDINAL_RE.replace_all(&line, |caps: &regex::Captures| {
-            " ".repeat(caps[0].len())
-        });
+        let line_no_ord =
+            ORDINAL_RE.replace_all(&line, |caps: &regex::Captures| " ".repeat(caps[0].len()));
 
         let mut masked_spans: Vec<(usize, usize)> = Vec::new();
         for m in ISO_DATE_RE.find_iter(&line_no_ord) {
@@ -318,10 +323,7 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
         for m in NUMERIC_TOKEN_RE.find_iter(&line_no_ord) {
             let start = m.start();
             let end = m.end();
-            if masked_spans
-                .iter()
-                .any(|&(s, e)| start >= s && end <= e)
-            {
+            if masked_spans.iter().any(|&(s, e)| start >= s && end <= e) {
                 continue;
             }
 
@@ -344,7 +346,7 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
                 }
                 let suffix_ends = bytes
                     .get(end + 1)
-                    .map_or(true, |b| !b.is_ascii_alphanumeric());
+                    .is_none_or(|b| !b.is_ascii_alphanumeric());
                 scale = match bytes[end].to_ascii_lowercase() {
                     b'k' if suffix_ends => 1e3,
                     b'm' if suffix_ends => 1e6,
@@ -358,7 +360,11 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
             let Some(val) = parse_token_magnitude(tok) else {
                 continue;
             };
-            let shown = if scale > 1.0 { &line_no_ord[start..=end] } else { tok };
+            let shown = if scale > 1.0 {
+                &line_no_ord[start..=end]
+            } else {
+                tok
+            };
 
             if is_float_grounded(val * scale, &grounded_floats) {
                 grounded_numbers.push(shown.to_string());
@@ -376,9 +382,7 @@ pub fn validate_numbers_against_brief(text: &str, brief_json: &str) -> NumberVal
 }
 
 fn parse_token_magnitude(tok: &str) -> Option<f64> {
-    let cleaned = tok
-        .trim()
-        .replace(['$', ',', '%', '+'], "");
+    let cleaned = tok.trim().replace(['$', ',', '%', '+'], "");
     cleaned.parse::<f64>().ok().map(|v| v.abs())
 }
 
@@ -423,12 +427,7 @@ fn extract_grounded_set(brief_json: &str) -> (Vec<f64>, HashSet<String>) {
     (floats, dates)
 }
 
-fn collect_json_values(
-    key: &str,
-    val: &Value,
-    floats: &mut Vec<f64>,
-    dates: &mut HashSet<String>,
-) {
+fn collect_json_values(key: &str, val: &Value, floats: &mut Vec<f64>, dates: &mut HashSet<String>) {
     let is_id_key = key == "id" || key.ends_with("_id") || key.ends_with("_ids");
     match val {
         Value::Number(n) => {
@@ -532,16 +531,13 @@ pub fn generate_recommendations(
                             );
                             match client.chat_plain(system_prompt, &retry_payload) {
                                 Ok(reply2)
-                                    if validate_numbers_against_brief(&reply2, &brief_json).valid
+                                    if validate_numbers_against_brief(&reply2, &brief_json)
+                                        .valid
                                         && !reply2.trim().is_empty() =>
                                 {
                                     (reply2, model, "verified".to_string())
                                 }
-                                _ => (
-                                    deterministic_text,
-                                    model,
-                                    "grounded_fallback".to_string(),
-                                ),
+                                _ => (deterministic_text, model, "grounded_fallback".to_string()),
                             }
                         }
                     }
@@ -674,7 +670,7 @@ fn format_deterministic_recommendations(brief: &AdvisorBrief) -> String {
     lines.join("\n")
 }
 
-fn select_diverse_top_levers<'a>(levers: &'a [LeverImpact], max_items: usize) -> Vec<&'a LeverImpact> {
+fn select_diverse_top_levers(levers: &[LeverImpact], max_items: usize) -> Vec<&LeverImpact> {
     let mut picked = Vec::new();
     let mut seen_category_prefixes = HashSet::new();
 
@@ -816,8 +812,10 @@ fn format_deterministic_qa_answer(question: &str, bundle: &FactsBundle) -> Strin
         || q.contains("debt");
     let wants_recurring =
         q.contains("recurring") || q.contains("subscription") || q.contains("bill");
-    let wants_anomalies =
-        q.contains("anomal") || q.contains("spike") || q.contains("duplicate") || q.contains("unusual");
+    let wants_anomalies = q.contains("anomal")
+        || q.contains("spike")
+        || q.contains("duplicate")
+        || q.contains("unusual");
 
     let any_specific = wants_bridge
         || wants_burn
@@ -1019,14 +1017,20 @@ fn extract_mentioned_month_num(q_lower: &str) -> Option<u32> {
         ("december", "dec", 12),
     ];
     for &(full, short, num) in MONTHS {
-        if q_lower.split(|c: char| !c.is_ascii_alphabetic()).any(|w| w == full || w == short) {
+        if q_lower
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .any(|w| w == full || w == short)
+        {
             return Some(num);
         }
     }
     None
 }
 
-fn latest_30d_or_month_bounds(cash_flow: &CashFlowSummary, as_of: NaiveDate) -> (NaiveDate, NaiveDate) {
+fn latest_30d_or_month_bounds(
+    cash_flow: &CashFlowSummary,
+    as_of: NaiveDate,
+) -> (NaiveDate, NaiveDate) {
     if let Some(last) = cash_flow.monthly.last() {
         if let Some(bounds) = month_date_bounds(&last.month) {
             return bounds;
@@ -1188,12 +1192,14 @@ mod tests {
         assert_eq!(stored.len(), 1);
         assert_eq!(stored[0].id, rec.id);
 
-        let answer = answer_freeform_question(&db, &cfg, "Why did October cost more?", false).unwrap();
+        let answer =
+            answer_freeform_question(&db, &cfg, "Why did October cost more?", false).unwrap();
         assert!(answer.contains("2025-09 -> 2025-10"));
         assert!(answer.contains("Food > Restaurants"));
 
         // An explicit year-month selects that month rather than the latest month with the same number.
-        let answer = answer_freeform_question(&db, &cfg, "Why was 2024-11 expensive?", false).unwrap();
+        let answer =
+            answer_freeform_question(&db, &cfg, "Why was 2024-11 expensive?", false).unwrap();
         assert!(answer.contains("2024-10 -> 2024-11"));
 
         // The in-app micro-model cannot chat, so the advisor must not call out to another backend.

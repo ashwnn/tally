@@ -50,12 +50,7 @@ pub fn effective_annual_return(assumptions: &GoalAssumptions) -> f64 {
 
 /// Exact monthly savings payment required to grow `pv_cents` to `fv_cents` over `months`
 /// using `r = annual_return / 12.0` (consistent with `simulate_months_to_goal`).
-pub fn required_monthly_pmt(
-    pv_cents: i64,
-    fv_cents: i64,
-    annual_return: f64,
-    months: u32,
-) -> i64 {
+pub fn required_monthly_pmt(pv_cents: i64, fv_cents: i64, annual_return: f64, months: u32) -> i64 {
     if months == 0 {
         return (fv_cents - pv_cents).max(0);
     }

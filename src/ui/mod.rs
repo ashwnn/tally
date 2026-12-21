@@ -183,7 +183,12 @@ impl FinanceApp {
     pub fn open_upload_dialog(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             if is_supported_statement_path(&path) {
-                if !self.upload_dialog.files.iter().any(|existing| existing == &path) {
+                if !self
+                    .upload_dialog
+                    .files
+                    .iter()
+                    .any(|existing| existing == &path)
+                {
                     self.upload_dialog.files.push(path);
                 }
             } else {
@@ -364,7 +369,10 @@ impl FinanceApp {
         if let Err(e) = spawn_res {
             self.bg_progress = None;
             self.bg_rx = None;
-            self.set_toast(format!("Failed to start background import thread: {}", e), true);
+            self.set_toast(
+                format!("Failed to start background import thread: {}", e),
+                true,
+            );
         }
     }
 
@@ -565,7 +573,10 @@ impl FinanceApp {
 
         if finished_job || disconnected {
             if !finished_job {
-                self.set_toast("Background task stopped unexpectedly before finishing.", true);
+                self.set_toast(
+                    "Background task stopped unexpectedly before finishing.",
+                    true,
+                );
                 self.mark_dirty();
             }
             self.bg_progress = None;
@@ -609,9 +620,8 @@ impl FinanceApp {
         // Keyboard shortcut: Ctrl+Z for Undo
         // Skipped while a text field has focus so Ctrl+Z there only undoes typing.
         if !ctx.wants_keyboard_input()
-            && ctx.input(|i| {
-                i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z)
-            })
+            && ctx
+                .input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z))
         {
             match self.db.undo_last_category_edit() {
                 Ok(Some(msg)) => {
@@ -707,7 +717,7 @@ impl FinanceApp {
         }
 
         // Responsive left navigation sidebar
-        let window_width = ctx.screen_rect().width();
+        let window_width = ctx.content_rect().width();
         let sidebar_width: f32 = if window_width < 1024.0 { 168.0 } else { 196.0 };
         let nav_btn_width = (sidebar_width - 24.0_f32).max(120.0);
         let sidebar_subtle = subtle_text_color(self.dark_mode);
@@ -819,17 +829,28 @@ impl FinanceApp {
         }
 
         // Other ledger connections can write without updating this window's revision.
-        if matches!(self.active_screen, Screen::Spending | Screen::BurnAndCashFlow | Screen::Goals) {
-            if let Ok(version) = self.db.conn().query_row("PRAGMA data_version", [], |row| row.get(0)) {
-                if self.db_data_version.replace(version).is_some_and(|old| old != version) {
+        if matches!(
+            self.active_screen,
+            Screen::Spending | Screen::BurnAndCashFlow | Screen::Goals
+        ) {
+            if let Ok(version) = self
+                .db
+                .conn()
+                .query_row("PRAGMA data_version", [], |row| row.get(0))
+            {
+                if self
+                    .db_data_version
+                    .replace(version)
+                    .is_some_and(|old| old != version)
+                {
                     self.mark_dirty();
                 }
             }
         }
 
         // Main screen content with comfortable inner padding
-        let central_frame = egui::Frame::central_panel(&ctx.style())
-            .inner_margin(egui::Margin::symmetric(20, 16));
+        let central_frame =
+            egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(20, 16));
         egui::CentralPanel::default()
             .frame(central_frame)
             .show(ctx, |ui| match self.active_screen {
@@ -854,7 +875,7 @@ impl FinanceApp {
     }
 
     fn render_upload_dialog(&mut self, ctx: &egui::Context) {
-        let screen_rect = ctx.screen_rect();
+        let screen_rect = ctx.content_rect();
         let max_w = (screen_rect.width() - 48.0).clamp(320.0, 620.0);
         let max_h = (screen_rect.height() - 48.0).clamp(300.0, 560.0);
         let default_w = max_w.min(560.0);
@@ -863,10 +884,8 @@ impl FinanceApp {
         let warn_col = semantic_color(WARN_AMBER, dark);
 
         let accounts: Vec<Account> = self.db.list_accounts().unwrap_or_default();
-        let parser_names: Vec<String> = all_parsers()
-            .iter()
-            .map(|p| p.name().to_string())
-            .collect();
+        let parser_names: Vec<String> =
+            all_parsers().iter().map(|p| p.name().to_string()).collect();
         let busy = self.is_background_busy();
 
         let mut keep_open = true;
@@ -1189,7 +1208,7 @@ impl eframe::App for FinanceApp {
 }
 
 fn render_global_dnd_overlay(ctx: &egui::Context) {
-    let screen_rect = ctx.screen_rect();
+    let screen_rect = ctx.content_rect();
     egui::Area::new(egui::Id::new("global_dnd_overlay"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen_rect.min)
@@ -1202,10 +1221,7 @@ fn render_global_dnd_overlay(ctx: &egui::Context) {
                 Color32::from_rgba_unmultiplied(12, 18, 30, 185),
             );
 
-            let card_size = Vec2::new(
-                (screen_rect.width() - 64.0).clamp(280.0, 440.0),
-                148.0,
-            );
+            let card_size = Vec2::new((screen_rect.width() - 64.0).clamp(280.0, 440.0), 148.0);
             let card_rect = egui::Rect::from_center_size(screen_rect.center(), card_size);
             let dark = ctx.style().visuals.dark_mode;
             let card_bg = if dark {
@@ -1368,10 +1384,23 @@ pub fn launch_desktop_app(
         options,
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx, !config.light_mode);
-            Ok(Box::new(FinanceApp::new(db, config, master_key, key_source)))
+            Ok(Box::new(FinanceApp::new(
+                db, config, master_key, key_source,
+            )))
         }),
     )
     .map_err(|e| anyhow::anyhow!("eframe error: {}", e))
+}
+
+fn category_search(ui: &mut egui::Ui) -> String {
+    let id = ui.id().with("category_search");
+    let mut query = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_default();
+    ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search categories"));
+    let name = query.trim().to_owned();
+    ui.data_mut(|data| data.insert_temp(id, query));
+    name
 }
 
 #[cfg(test)]
@@ -1401,7 +1430,10 @@ mod tests {
         assert!(app.upload_dialog.open);
         assert!(!app.upload_dialog.use_llm);
         assert_eq!(app.upload_dialog.files, vec![p1, p2]);
-        assert_eq!(app.upload_dialog.rejected_files, vec!["notes.txt".to_string()]);
+        assert_eq!(
+            app.upload_dialog.rejected_files,
+            vec!["notes.txt".to_string()]
+        );
     }
 
     #[test]
@@ -1529,13 +1561,4 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         assert!(app.toast.is_some());
         assert!(app.db_revision > 0);
     }
-}
-
-fn category_search(ui: &mut egui::Ui) -> String {
-    let id = ui.id().with("category_search");
-    let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-    ui.add(egui::TextEdit::singleline(&mut query).hint_text("Search categories"));
-    let name = query.trim().to_owned();
-    ui.data_mut(|data| data.insert_temp(id, query));
-    name
 }

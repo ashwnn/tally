@@ -239,7 +239,9 @@ fn compute_spending_breakdown_filtered(
             .start_date
             .checked_sub_signed(Duration::days(duration_days)),
     ) else {
-        return Err(FinanceError::Validation("date range is out of bounds".into()));
+        return Err(FinanceError::Validation(
+            "date range is out of bounds".into(),
+        ));
     };
 
     let cat_labels = db.category_display_map()?;
@@ -285,7 +287,9 @@ pub fn compute_detailed_spending_analysis(
             .start_date
             .checked_sub_signed(Duration::days(duration_days)),
     ) else {
-        return Err(FinanceError::Validation("date range is out of bounds".into()));
+        return Err(FinanceError::Validation(
+            "date range is out of bounds".into(),
+        ));
     };
 
     let cat_labels = db.category_display_map()?;
@@ -499,9 +503,8 @@ pub fn compute_detailed_spending_analysis(
     let monthly_trend: Vec<MonthlySpendPoint> = monthly_aggs
         .into_iter()
         .map(|(month, agg)| {
-            let mut category_cents = Vec::with_capacity(
-                top_trend_pairs.len() + usize::from(has_other_categories),
-            );
+            let mut category_cents =
+                Vec::with_capacity(top_trend_pairs.len() + usize::from(has_other_categories));
             let mut top_sum = 0i64;
             for (cat_id, name) in &top_trend_pairs {
                 let amt = agg.cat_spend.get(cat_id).copied().unwrap_or(0);
@@ -546,7 +549,11 @@ pub fn compute_detailed_spending_analysis(
     let mut account_breakdown: Vec<AccountSpend> = curr_accounts
         .into_iter()
         .map(|(account_id, agg)| {
-            let prev_spend_cents = prev_account_spend.get(&account_id).copied().unwrap_or(0).max(0);
+            let prev_spend_cents = prev_account_spend
+                .get(&account_id)
+                .copied()
+                .unwrap_or(0)
+                .max(0);
             let share_pct = if total_spend_cents > 0 {
                 (agg.spend_cents as f64 / total_spend_cents as f64) * 100.0
             } else {
@@ -657,10 +664,8 @@ fn build_spending_breakdown(
             let category_name = cat_id
                 .and_then(|id| cat_labels.get(&id).cloned())
                 .unwrap_or_else(|| "Uncategorized".to_string());
-            let prev_window_spend_cents = prev_cats
-                .get(&cat_id)
-                .map(|p| p.spend_cents)
-                .unwrap_or(0);
+            let prev_window_spend_cents =
+                prev_cats.get(&cat_id).map(|p| p.spend_cents).unwrap_or(0);
             let delta_cents = agg.spend_cents - prev_window_spend_cents;
             let delta_pct = if prev_window_spend_cents > 0 {
                 Some((delta_cents as f64 / prev_window_spend_cents as f64) * 100.0)
@@ -702,10 +707,8 @@ fn build_spending_breakdown(
     let mut merchants: Vec<MerchantRanking> = curr_merchants
         .into_iter()
         .map(|(key, agg)| {
-            let prev_window_spend_cents = prev_merchants
-                .get(&key)
-                .map(|p| p.spend_cents)
-                .unwrap_or(0);
+            let prev_window_spend_cents =
+                prev_merchants.get(&key).map(|p| p.spend_cents).unwrap_or(0);
             let txn_count = agg.txn_ids.len();
             let avg_ticket_cents = if txn_count > 0 {
                 (agg.spend_cents as f64 / txn_count as f64).round() as i64
@@ -820,11 +823,10 @@ pub(crate) fn query_filtered_window_rows(
                 txn_id: r.get(0)?,
                 account_id: r.get(1)?,
                 account_label: r.get(2)?,
-                txn_date: NaiveDate::parse_from_str(&txn_date_s, "%Y-%m-%d")
-                    .unwrap_or(start_date),
+                txn_date: NaiveDate::parse_from_str(&txn_date_s, "%Y-%m-%d").unwrap_or(start_date),
                 month: r.get(4)?,
                 cat_id: r.get(5)?,
-                kind: CategoryKind::from_str(&kind_str).unwrap_or(CategoryKind::Discretionary),
+                kind: CategoryKind::parse(&kind_str).unwrap_or(CategoryKind::Discretionary),
                 merchant_id: r.get(7)?,
                 merchant_label: r.get(8)?,
                 spend_cents: r.get(9)?,
@@ -939,7 +941,10 @@ mod tests {
         let m_grocer = db.upsert_merchant("Costco", None).unwrap();
         let m_cafe = db.upsert_merchant("Starbucks", None).unwrap();
 
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
         let dining = db
             .find_category_by_path("Food > Restaurants")
             .unwrap()
@@ -1062,42 +1067,104 @@ mod tests {
     fn detailed_analysis_essential_discretionary_stats_and_largest_txn() {
         let db = Database::open_in_memory().unwrap();
         let amex = db
-            .upsert_account("Amex", AccountType::ChargeCard, "1004", Some("Amex Cobalt"), "CAD")
+            .upsert_account(
+                "Amex",
+                AccountType::ChargeCard,
+                "1004",
+                Some("Amex Cobalt"),
+                "CAD",
+            )
             .unwrap();
         let m_costco = db.upsert_merchant("Costco", None).unwrap();
         let m_rent = db.upsert_merchant("Landlord", None).unwrap();
         let m_cafe = db.upsert_merchant("Starbucks", None).unwrap();
 
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap(); // Essential
-        let rent = db.find_category_by_path("Housing > Rent & Mortgage").unwrap().unwrap(); // Essential
-        let dining = db.find_category_by_path("Food > Restaurants").unwrap().unwrap(); // Discretionary
-        let coffee = db.find_category_by_path("Food > Coffee & Cafes").unwrap().unwrap(); // Discretionary
-        let transfer_cat = db.find_category_by_path("Transfers > Credit Card Payment").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap(); // Essential
+        let rent = db
+            .find_category_by_path("Housing > Rent & Mortgage")
+            .unwrap()
+            .unwrap(); // Essential
+        let dining = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let coffee = db
+            .find_category_by_path("Food > Coffee & Cafes")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let transfer_cat = db
+            .find_category_by_path("Transfers > Credit Card Payment")
+            .unwrap()
+            .unwrap();
 
         // 10-day window: 2025-03-01 ..= 2025-03-10
         // Txns:
         // 1) Rent: $1,000 (Essential) on 2025-03-01
-        let rent_id = insert_test_txn(&db, amex.id, "2025-03-01", -100_000, Some(m_rent.id), Some(rent.id), "t_rent");
+        let rent_id = insert_test_txn(
+            &db,
+            amex.id,
+            "2025-03-01",
+            -100_000,
+            Some(m_rent.id),
+            Some(rent.id),
+            "t_rent",
+        );
         // 2) Costco split: $300 total ($200 Groceries Essential + $100 Dining Discretionary) on 2025-03-03
-        let split_id = insert_test_txn(&db, amex.id, "2025-03-03", -30_000, Some(m_costco.id), Some(groceries.id), "t_split");
+        let split_id = insert_test_txn(
+            &db,
+            amex.id,
+            "2025-03-03",
+            -30_000,
+            Some(m_costco.id),
+            Some(groceries.id),
+            "t_split",
+        );
         db.set_transaction_splits(
             split_id,
             &[(groceries.id, -20_000, None), (dining.id, -10_000, None)],
         )
         .unwrap();
         // 3) Starbucks: $10 (Discretionary) on 2025-03-05
-        insert_test_txn(&db, amex.id, "2025-03-05", -1_000, Some(m_cafe.id), Some(coffee.id), "t_coffee1");
+        insert_test_txn(
+            &db,
+            amex.id,
+            "2025-03-05",
+            -1_000,
+            Some(m_cafe.id),
+            Some(coffee.id),
+            "t_coffee1",
+        );
         // 4) Starbucks: $90 (Discretionary) on 2025-03-08
-        insert_test_txn(&db, amex.id, "2025-03-08", -9_000, Some(m_cafe.id), Some(coffee.id), "t_coffee2");
+        insert_test_txn(
+            &db,
+            amex.id,
+            "2025-03-08",
+            -9_000,
+            Some(m_cafe.id),
+            Some(coffee.id),
+            "t_coffee2",
+        );
         // Transfer should be ignored
-        insert_test_txn(&db, amex.id, "2025-03-09", -50_000, None, Some(transfer_cat.id), "t_transfer");
+        insert_test_txn(
+            &db,
+            amex.id,
+            "2025-03-09",
+            -50_000,
+            None,
+            Some(transfer_cat.id),
+            "t_transfer",
+        );
 
         let start = NaiveDate::from_ymd_opt(2025, 3, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2025, 3, 10).unwrap();
 
         // Unfiltered (All): total = $1,400 ($1,200 essential + $200 discretionary), 4 txns
         // Sorted per-txn amounts: [1_000, 9_000, 30_000, 100_000] -> median = (9_000 + 30_000) / 2 = 19_500
-        let all = compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
+        let all =
+            compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
         assert_eq!(all.breakdown.total_spend_cents, 140_000);
         assert_eq!(all.essential_cents, 120_000);
         assert_eq!(all.discretionary_cents, 20_000);
@@ -1110,7 +1177,10 @@ mod tests {
 
         let largest = all.largest_txn.as_ref().expect("largest_txn present");
         assert_eq!(largest.txn_id, rent_id);
-        assert_eq!(largest.txn_date, NaiveDate::from_ymd_opt(2025, 3, 1).unwrap());
+        assert_eq!(
+            largest.txn_date,
+            NaiveDate::from_ymd_opt(2025, 3, 1).unwrap()
+        );
         assert_eq!(largest.merchant_name, "Landlord");
         assert_eq!(largest.category_name, "Housing > Rent & Mortgage");
         assert_eq!(largest.account_label, "Amex Cobalt");
@@ -1138,7 +1208,10 @@ mod tests {
         assert_eq!(disc.txn_count, 3);
         assert_eq!(disc.median_txn_cents, 9_000);
         assert_eq!(disc.largest_txn.as_ref().unwrap().txn_id, split_id);
-        assert_eq!(disc.largest_txn.as_ref().unwrap().category_name, "Food > Restaurants");
+        assert_eq!(
+            disc.largest_txn.as_ref().unwrap().category_name,
+            "Food > Restaurants"
+        );
         assert_eq!(disc.largest_txn.as_ref().unwrap().amount_cents, 10_000);
     }
 
@@ -1146,16 +1219,60 @@ mod tests {
     fn detailed_analysis_weekday_aggregation() {
         let db = Database::open_in_memory().unwrap();
         let acc = db
-            .upsert_account("RBC", AccountType::CreditCard, "4242", Some("RBC Visa"), "CAD")
+            .upsert_account(
+                "RBC",
+                AccountType::CreditCard,
+                "4242",
+                Some("RBC Visa"),
+                "CAD",
+            )
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
-        let dining = db.find_category_by_path("Food > Restaurants").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
+        let dining = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap();
 
         // 2025-03-03 is Monday, 2025-03-08 is Saturday, 2025-03-09 is Sunday
-        insert_test_txn(&db, acc.id, "2025-03-03", -4_000, None, Some(groceries.id), "mon1");
-        insert_test_txn(&db, acc.id, "2025-03-10", -6_000, None, Some(groceries.id), "mon2");
-        insert_test_txn(&db, acc.id, "2025-03-08", -12_000, None, Some(dining.id), "sat1");
-        insert_test_txn(&db, acc.id, "2025-03-09", -3_000, None, Some(dining.id), "sun1");
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-03",
+            -4_000,
+            None,
+            Some(groceries.id),
+            "mon1",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-10",
+            -6_000,
+            None,
+            Some(groceries.id),
+            "mon2",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-08",
+            -12_000,
+            None,
+            Some(dining.id),
+            "sat1",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-09",
+            -3_000,
+            None,
+            Some(dining.id),
+            "sun1",
+        );
 
         let filter = SpendingFilter::new(
             NaiveDate::from_ymd_opt(2025, 3, 1).unwrap(),
@@ -1169,7 +1286,10 @@ mod tests {
             .iter()
             .map(|w| w.label.as_str())
             .collect();
-        assert_eq!(labels, vec!["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+        assert_eq!(
+            labels,
+            vec!["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+        );
 
         // Monday (index 0): 2 txns, $100 total, $50 avg
         assert_eq!(analysis.weekday_spending[0].weekday_index, 0);
@@ -1197,34 +1317,101 @@ mod tests {
     fn detailed_analysis_account_breakdown_account_filter_and_one_offs() {
         let db = Database::open_in_memory().unwrap();
         let amex = db
-            .upsert_account("Amex", AccountType::ChargeCard, "1004", Some("Amex Gold"), "CAD")
+            .upsert_account(
+                "Amex",
+                AccountType::ChargeCard,
+                "1004",
+                Some("Amex Gold"),
+                "CAD",
+            )
             .unwrap();
         let rbc = db
-            .upsert_account("RBC", AccountType::Chequing, "9999", Some("RBC Chequing"), "CAD")
+            .upsert_account(
+                "RBC",
+                AccountType::Chequing,
+                "9999",
+                Some("RBC Chequing"),
+                "CAD",
+            )
             .unwrap();
 
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
-        let travel = db.find_category_by_path("Travel > Flights & Hotels").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
+        let travel = db
+            .find_category_by_path("Travel > Flights & Hotels")
+            .unwrap()
+            .unwrap();
 
         // Previous window (2025-01-01 ..= 2025-01-31):
         // Amex: $100 normal + $200 one-off; RBC: $50 normal
-        insert_test_txn(&db, amex.id, "2025-01-10", -10_000, None, Some(groceries.id), "p_amex1");
-        let prev_one_off = insert_test_txn(&db, amex.id, "2025-01-15", -20_000, None, Some(travel.id), "p_amex_oo");
+        insert_test_txn(
+            &db,
+            amex.id,
+            "2025-01-10",
+            -10_000,
+            None,
+            Some(groceries.id),
+            "p_amex1",
+        );
+        let prev_one_off = insert_test_txn(
+            &db,
+            amex.id,
+            "2025-01-15",
+            -20_000,
+            None,
+            Some(travel.id),
+            "p_amex_oo",
+        );
         db.set_transaction_one_off(prev_one_off, true).unwrap();
-        insert_test_txn(&db, rbc.id, "2025-01-20", -5_000, None, Some(groceries.id), "p_rbc1");
+        insert_test_txn(
+            &db,
+            rbc.id,
+            "2025-01-20",
+            -5_000,
+            None,
+            Some(groceries.id),
+            "p_rbc1",
+        );
 
         // Current window (2025-02-01 ..= 2025-03-03 -> 31 days):
         // Amex: $300 normal + $500 one-off; RBC: $200 normal
-        insert_test_txn(&db, amex.id, "2025-02-05", -30_000, None, Some(groceries.id), "c_amex1");
-        let curr_one_off = insert_test_txn(&db, amex.id, "2025-02-10", -50_000, None, Some(travel.id), "c_amex_oo");
+        insert_test_txn(
+            &db,
+            amex.id,
+            "2025-02-05",
+            -30_000,
+            None,
+            Some(groceries.id),
+            "c_amex1",
+        );
+        let curr_one_off = insert_test_txn(
+            &db,
+            amex.id,
+            "2025-02-10",
+            -50_000,
+            None,
+            Some(travel.id),
+            "c_amex_oo",
+        );
         db.set_transaction_one_off(curr_one_off, true).unwrap();
-        insert_test_txn(&db, rbc.id, "2025-02-15", -20_000, None, Some(groceries.id), "c_rbc1");
+        insert_test_txn(
+            &db,
+            rbc.id,
+            "2025-02-15",
+            -20_000,
+            None,
+            Some(groceries.id),
+            "c_rbc1",
+        );
 
         let start = NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2025, 3, 3).unwrap();
 
         // All accounts, including one-offs: total = $1,000 ($800 Amex, $200 RBC)
-        let all = compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
+        let all =
+            compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
         assert_eq!(all.breakdown.total_spend_cents, 100_000);
         assert_eq!(all.breakdown.prev_total_spend_cents, 35_000);
         assert_eq!(all.account_breakdown.len(), 2);
@@ -1260,15 +1447,18 @@ mod tests {
         assert!((rbc_only.account_breakdown[0].share_pct - 100.0).abs() < 1e-6);
 
         // Month bridge filtered by account and exclude_one_offs
-        let bridge_all = compute_month_bridge_filtered(&db, "2025-01", "2025-02", None, false).unwrap();
+        let bridge_all =
+            compute_month_bridge_filtered(&db, "2025-01", "2025-02", None, false).unwrap();
         assert_eq!(bridge_all.prev_total_cents, 35_000);
         assert_eq!(bridge_all.curr_total_cents, 100_000);
 
-        let bridge_no_oo = compute_month_bridge_filtered(&db, "2025-01", "2025-02", None, true).unwrap();
+        let bridge_no_oo =
+            compute_month_bridge_filtered(&db, "2025-01", "2025-02", None, true).unwrap();
         assert_eq!(bridge_no_oo.prev_total_cents, 15_000);
         assert_eq!(bridge_no_oo.curr_total_cents, 50_000);
 
-        let bridge_rbc = compute_month_bridge_filtered(&db, "2025-01", "2025-02", Some(rbc.id), false).unwrap();
+        let bridge_rbc =
+            compute_month_bridge_filtered(&db, "2025-01", "2025-02", Some(rbc.id), false).unwrap();
         assert_eq!(bridge_rbc.prev_total_cents, 5_000);
         assert_eq!(bridge_rbc.curr_total_cents, 20_000);
         assert_eq!(bridge_rbc.total_delta_cents, 15_000);
@@ -1282,36 +1472,133 @@ mod tests {
             .unwrap();
 
         // 8 distinct categories so top 6 + "Other" (remaining 2) is exercised
-        let c1 = db.find_category_by_path("Housing > Rent & Mortgage").unwrap().unwrap(); // Essential
-        let c2 = db.find_category_by_path("Food > Groceries").unwrap().unwrap(); // Essential
-        let c3 = db.find_category_by_path("Food > Restaurants").unwrap().unwrap(); // Discretionary
-        let c4 = db.find_category_by_path("Travel > Flights & Hotels").unwrap().unwrap(); // Discretionary
-        let c5 = db.find_category_by_path("Shopping > Clothing").unwrap().unwrap(); // Discretionary
-        let c6 = db.find_category_by_path("Housing > Utilities").unwrap().unwrap(); // Essential
-        let c7 = db.find_category_by_path("Food > Coffee & Cafes").unwrap().unwrap(); // Discretionary
-        let c8 = db.find_category_by_path("Entertainment > Subscriptions").unwrap().unwrap(); // Discretionary
+        let c1 = db
+            .find_category_by_path("Housing > Rent & Mortgage")
+            .unwrap()
+            .unwrap(); // Essential
+        let c2 = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap(); // Essential
+        let c3 = db
+            .find_category_by_path("Food > Restaurants")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let c4 = db
+            .find_category_by_path("Travel > Flights & Hotels")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let c5 = db
+            .find_category_by_path("Shopping > Clothing")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let c6 = db
+            .find_category_by_path("Housing > Utilities")
+            .unwrap()
+            .unwrap(); // Essential
+        let c7 = db
+            .find_category_by_path("Food > Coffee & Cafes")
+            .unwrap()
+            .unwrap(); // Discretionary
+        let c8 = db
+            .find_category_by_path("Entertainment > Subscriptions")
+            .unwrap()
+            .unwrap(); // Discretionary
 
         // Current 60-day window: 2025-02-01 ..= 2025-04-01 (spans 2025-02, 2025-03, 2025-04)
         // Previous 60-day window: 2024-12-03 ..= 2025-01-31
-        insert_test_txn(&db, acc.id, "2024-12-03", -10_000, None, Some(c2.id), "prev_day1");
-        insert_test_txn(&db, acc.id, "2025-01-31", -25_000, None, Some(c3.id), "prev_last");
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2024-12-03",
+            -10_000,
+            None,
+            Some(c2.id),
+            "prev_day1",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-01-31",
+            -25_000,
+            None,
+            Some(c3.id),
+            "prev_last",
+        );
 
         // Feb 2025
-        insert_test_txn(&db, acc.id, "2025-02-01", -100_000, None, Some(c1.id), "m_c1"); // #1: 100k
-        insert_test_txn(&db, acc.id, "2025-02-10", -50_000, None, Some(c2.id), "m_c2");  // #2: 50k
-        insert_test_txn(&db, acc.id, "2025-02-15", -5_000, None, Some(c7.id), "m_c7");   // #7 (Other): 5k
-        // Mar 2025
-        insert_test_txn(&db, acc.id, "2025-03-01", -40_000, None, Some(c3.id), "m_c3");  // #3: 40k
-        insert_test_txn(&db, acc.id, "2025-03-05", -30_000, None, Some(c4.id), "m_c4");  // #4: 30k
-        insert_test_txn(&db, acc.id, "2025-03-10", -20_000, None, Some(c5.id), "m_c5");  // #5: 20k
-        insert_test_txn(&db, acc.id, "2025-03-15", -10_000, None, Some(c6.id), "m_c6");  // #6: 10k
-        insert_test_txn(&db, acc.id, "2025-03-20", -2_000, None, Some(c8.id), "m_c8");   // #8 (Other): 2k
-        // Apr 2025 (day 60)
-        insert_test_txn(&db, acc.id, "2025-04-01", -1_000, None, Some(c7.id), "m_c7b");  // #7 (Other): +1k -> 6k total
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-02-01",
+            -100_000,
+            None,
+            Some(c1.id),
+            "m_c1",
+        ); // #1: 100k
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-02-10",
+            -50_000,
+            None,
+            Some(c2.id),
+            "m_c2",
+        ); // #2: 50k
+        insert_test_txn(&db, acc.id, "2025-02-15", -5_000, None, Some(c7.id), "m_c7"); // #7 (Other): 5k
+                                                                                       // Mar 2025
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-01",
+            -40_000,
+            None,
+            Some(c3.id),
+            "m_c3",
+        ); // #3: 40k
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-05",
+            -30_000,
+            None,
+            Some(c4.id),
+            "m_c4",
+        ); // #4: 30k
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-10",
+            -20_000,
+            None,
+            Some(c5.id),
+            "m_c5",
+        ); // #5: 20k
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-15",
+            -10_000,
+            None,
+            Some(c6.id),
+            "m_c6",
+        ); // #6: 10k
+        insert_test_txn(&db, acc.id, "2025-03-20", -2_000, None, Some(c8.id), "m_c8"); // #8 (Other): 2k
+                                                                                       // Apr 2025 (day 60)
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-04-01",
+            -1_000,
+            None,
+            Some(c7.id),
+            "m_c7b",
+        ); // #7 (Other): +1k -> 6k total
 
         let start = NaiveDate::from_ymd_opt(2025, 2, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2025, 4, 1).unwrap();
-        let analysis = compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
+        let analysis =
+            compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
 
         assert_eq!(analysis.top_trend_categories.len(), 6);
         assert_eq!(
@@ -1334,18 +1621,30 @@ mod tests {
         assert_eq!(analysis.monthly_trend[0].discretionary_cents, 5_000);
         assert_eq!(analysis.monthly_trend[0].txn_count, 3);
         assert_eq!(analysis.monthly_trend[0].category_cents.len(), 7);
-        assert_eq!(analysis.monthly_trend[0].category_cents[0], ("Housing > Rent & Mortgage".to_string(), 100_000));
-        assert_eq!(analysis.monthly_trend[0].category_cents[6], ("Other".to_string(), 5_000));
+        assert_eq!(
+            analysis.monthly_trend[0].category_cents[0],
+            ("Housing > Rent & Mortgage".to_string(), 100_000)
+        );
+        assert_eq!(
+            analysis.monthly_trend[0].category_cents[6],
+            ("Other".to_string(), 5_000)
+        );
 
         assert_eq!(analysis.monthly_trend[1].month, "2025-03");
         assert_eq!(analysis.monthly_trend[1].total_cents, 102_000);
         assert_eq!(analysis.monthly_trend[1].essential_cents, 10_000);
         assert_eq!(analysis.monthly_trend[1].discretionary_cents, 92_000);
-        assert_eq!(analysis.monthly_trend[1].category_cents[6], ("Other".to_string(), 2_000));
+        assert_eq!(
+            analysis.monthly_trend[1].category_cents[6],
+            ("Other".to_string(), 2_000)
+        );
 
         assert_eq!(analysis.monthly_trend[2].month, "2025-04");
         assert_eq!(analysis.monthly_trend[2].total_cents, 1_000);
-        assert_eq!(analysis.monthly_trend[2].category_cents[6], ("Other".to_string(), 1_000));
+        assert_eq!(
+            analysis.monthly_trend[2].category_cents[6],
+            ("Other".to_string(), 1_000)
+        );
 
         // Cumulative series (60 days <= 366 -> exact daily points)
         assert_eq!(analysis.cumulative_current.len(), 60);
@@ -1362,7 +1661,11 @@ mod tests {
         assert_eq!(analysis.cumulative_previous[0].cumulative_cents, 10_000);
         assert_eq!(analysis.cumulative_previous.last().unwrap().day_index, 60);
         assert_eq!(
-            analysis.cumulative_previous.last().unwrap().cumulative_cents,
+            analysis
+                .cumulative_previous
+                .last()
+                .unwrap()
+                .cumulative_cents,
             35_000
         );
 
@@ -1374,9 +1677,16 @@ mod tests {
                 .unwrap();
         assert!(long_analysis.cumulative_current.len() < 300);
         assert_eq!(long_analysis.cumulative_current[0].day_index, 1);
-        assert_eq!(long_analysis.cumulative_current.last().unwrap().day_index, 1826);
         assert_eq!(
-            long_analysis.cumulative_current.last().unwrap().cumulative_cents,
+            long_analysis.cumulative_current.last().unwrap().day_index,
+            1826
+        );
+        assert_eq!(
+            long_analysis
+                .cumulative_current
+                .last()
+                .unwrap()
+                .cumulative_cents,
             long_analysis.breakdown.total_spend_cents
         );
         assert_eq!(
@@ -1391,7 +1701,8 @@ mod tests {
         let start = NaiveDate::from_ymd_opt(2025, 5, 1).unwrap();
         let end = NaiveDate::from_ymd_opt(2025, 5, 31).unwrap();
 
-        let empty = compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
+        let empty =
+            compute_detailed_spending_analysis(&db, &SpendingFilter::new(start, end)).unwrap();
         assert_eq!(empty.breakdown.total_spend_cents, 0);
         assert_eq!(empty.txn_count, 0);
         assert_eq!(empty.daily_avg_cents, 0);
@@ -1420,14 +1731,57 @@ mod tests {
             .find_category_by_path("Shopping > General Shopping")
             .unwrap()
             .unwrap();
-        let groceries = db.find_category_by_path("Food > Groceries").unwrap().unwrap();
+        let groceries = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
 
-        insert_test_txn(&db, acc.id, "2025-02-03", -40_000, Some(m_store.id), Some(shopping.id), "rf1");
-        insert_test_txn(&db, acc.id, "2025-02-10", 10_000, Some(m_store.id), Some(shopping.id), "rf2");
-        insert_test_txn(&db, acc.id, "2025-02-11", -6_000, None, Some(groceries.id), "rf3");
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-02-03",
+            -40_000,
+            Some(m_store.id),
+            Some(shopping.id),
+            "rf1",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-02-10",
+            10_000,
+            Some(m_store.id),
+            Some(shopping.id),
+            "rf2",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-02-11",
+            -6_000,
+            None,
+            Some(groceries.id),
+            "rf3",
+        );
         // A March refund of February shopping leaves March shopping at zero rather than negative.
-        insert_test_txn(&db, acc.id, "2025-03-02", 5_000, Some(m_store.id), Some(shopping.id), "rf4");
-        insert_test_txn(&db, acc.id, "2025-03-05", -2_000, None, Some(groceries.id), "rf5");
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-02",
+            5_000,
+            Some(m_store.id),
+            Some(shopping.id),
+            "rf4",
+        );
+        insert_test_txn(
+            &db,
+            acc.id,
+            "2025-03-05",
+            -2_000,
+            None,
+            Some(groceries.id),
+            "rf5",
+        );
         // Uncategorized card credit is not treated as a refund.
         insert_test_txn(&db, acc.id, "2025-02-20", 50_000, None, None, "rf6");
 
