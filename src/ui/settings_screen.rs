@@ -13,8 +13,8 @@ use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Ui};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use zeroize::Zeroizing;
 use std::time::{Duration, Instant};
+use zeroize::Zeroizing;
 
 fn subtle_text(dark: bool) -> Color32 {
     if dark {
@@ -164,7 +164,11 @@ pub fn poll_settings_jobs(app: &mut FinanceApp) {
         Ok(result) => result,
         Err(TryRecvError::Empty) => return,
         Err(TryRecvError::Disconnected) => {
-            let label = app.settings_state.job_label.take().unwrap_or("settings task");
+            let label = app
+                .settings_state
+                .job_label
+                .take()
+                .unwrap_or("settings task");
             app.settings_state.job_rx = None;
             app.set_toast(format!("The {} stopped unexpectedly.", label), true);
             return;
@@ -204,7 +208,10 @@ pub fn poll_settings_jobs(app: &mut FinanceApp) {
         }
         SettingsJobResult::LlamaStart(Ok(endpoint)) => {
             app.settings_state.cached_llama_status = None;
-            app.set_toast(format!("Managed llama-server running at {}", endpoint), false);
+            app.set_toast(
+                format!("Managed llama-server running at {}", endpoint),
+                false,
+            );
         }
         SettingsJobResult::LlamaStart(Err(e)) => {
             app.settings_state.cached_llama_status = None;
@@ -251,8 +258,8 @@ fn run_backup_action(app: &mut FinanceApp, ctx: &egui::Context, action: BackupAc
         }
         BackupAction::Verify => {
             spawn_settings_job(app, ctx, "backup verification", move || {
-                let tmp = std::env::temp_dir()
-                    .join(format!("lfm_verify_{}.db", uuid::Uuid::new_v4()));
+                let tmp =
+                    std::env::temp_dir().join(format!("lfm_verify_{}.db", uuid::Uuid::new_v4()));
                 let res = Database::restore_encrypted_backup(&path, &passphrase, &tmp)
                     .map_err(|e| e.to_string());
                 remove_scratch_db(&tmp);
@@ -1043,13 +1050,21 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 Some("Expose your local ledger over stdio (tally mcp) with 11 tools and 4 resources for Claude Desktop, Cursor, Antigravity, or self-hosted MCP clients."),
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        status_badge(ui, "STDIO • 100% LOCAL", accent_green);
+                        status_badge(ui, "LOCAL STDIO TRANSPORT", accent_green);
                         status_badge(ui, "11 TOOLS • 4 RESOURCES", accent_blue);
                         if ui.button("Copy MCP Config JSON").clicked() {
                             copy_mcp_clicked = true;
                         }
                     });
-                    ui.add_space(6.0);
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(
+                            "The transport never opens a network port, but the connected client decides where your data goes next: cloud-connected clients (e.g. Claude Desktop) can send ledger details off this machine, and the write-capable tools (classify_transaction, run_categorization) can modify your ledger. Connect only clients you trust with full access.",
+                        )
+                        .size(11.5)
+                        .color(subtle_col),
+                    );
+                    ui.add_space(4.0);
                     egui::Frame::group(ui.style())
                         .corner_radius(6.0)
                         .inner_margin(egui::Margin::symmetric(10, 8))
@@ -1567,7 +1582,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = AppConfig::from_data_dir(tmp.keep());
         let db = Database::open_in_memory().unwrap();
-        let mut app = FinanceApp::new(db, cfg, MasterKey::from_bytes([5u8; 32]), KeySource::Ephemeral);
+        let mut app = FinanceApp::new(
+            db,
+            cfg,
+            MasterKey::from_bytes([5u8; 32]),
+            KeySource::Ephemeral,
+        );
         let ctx = egui::Context::default();
         spawn_settings_job(&mut app, &ctx, "test job", || {
             SettingsJobResult::Ollama(Err("connection refused".into()))
@@ -1581,7 +1601,12 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!app.settings_state.is_job_running());
-        assert!(app.settings_state.ollama_status.as_deref().unwrap().contains("connection refused"));
+        assert!(app
+            .settings_state
+            .ollama_status
+            .as_deref()
+            .unwrap()
+            .contains("connection refused"));
         assert!(app.toast.as_ref().unwrap().1);
     }
 

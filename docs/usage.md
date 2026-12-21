@@ -76,6 +76,27 @@ Pass `"--data-dir", "/path/to/data"` before `"mcp"` if using a custom data direc
 
 ---
 
+## Privacy and data protection
+
+Tally has no account, no telemetry, and no cloud service of its own. Different artifacts on disk have different protection levels, and it is worth understanding exactly which is which:
+
+| Artifact | Protection |
+| --- | --- |
+| Live ledger (`tally.db` in the data directory) | **Plaintext SQLite at rest** in default builds, including the published Windows release. Protected only by your OS user permissions and any full-disk encryption you use. Building with `--features sqlcipher` encrypts the ledger under the machine-local master key instead, but that is a custom-build option, not how releases ship. Treat the data directory like the sensitive document it is. |
+| Archived source statements | Encrypted with ChaCha20-Poly1305 under a master key stored in the OS keychain (or a local keyfile fallback). The key is machine-local: copying the data directory to another machine does **not** make archives decryptable there. |
+| Exported backups (`.tally.enc`) | Encrypted with ChaCha20-Poly1305 under a key derived from your passphrase with Argon2. Portable across machines — anyone with the file and passphrase can restore it, so store both carefully. |
+| MCP tool output | Depends entirely on the MCP client you connect. |
+
+### MCP data-sharing caveats
+
+The MCP server transport is local stdio and Tally never opens a network port for it. However:
+
+- **The client decides where data goes next.** If you connect a cloud-connected client such as Claude Desktop, Cursor, or Antigravity, the ledger content returned by tools (transactions, merchant names, balances, notes) can leave your machine as part of that client's model context. Connect only clients whose data handling you accept, or use a self-hosted/local client.
+- **Some tools write.** `classify_transaction` (including merchant-wide application) and `run_categorization` modify the ledger. Any connected client can invoke them — treat MCP client configuration as trusted access to your ledger.
+- There is currently no read-only or redacted mode; if you only want local model assistance without ledger access, use the in-app advisor instead.
+
+---
+
 ## Testing & Visual UI Verification
 
 ```bash

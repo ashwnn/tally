@@ -18,7 +18,7 @@ Tally is an open-source desktop ledger for importing bank statements, reviewing 
 - Track cash flow, burn rate, runway, and progress toward a net worth goal.
 - Use the CLI, encrypted backups, or the local MCP server alongside the desktop app.
 
-Tally stores the ledger on your computer and does not require a Tally account. See the [documentation](https://ashwnn.github.io/tally/docs.html) for setup, backups, and integrations.
+Tally stores the ledger on your computer and does not require a Tally account. Note that the live ledger is plaintext SQLite at rest in default builds — exported backups and archived statements are encrypted, and the [privacy matrix](docs/usage.md#privacy-and-data-protection) explains exactly what is protected how, including what MCP clients can access. See the [documentation](https://ashwnn.github.io/tally/docs.html) for setup, backups, and integrations.
 
 ## Supported statements
 
