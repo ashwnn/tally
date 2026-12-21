@@ -3,13 +3,14 @@ use crate::crypto::{archive_source_file, sha256_hex, MasterKey};
 use crate::db::{Database, NewTransaction, TransactionFilter};
 use crate::error::{FinanceError, Result};
 use crate::import::{
-    all_parsers, collapse_whitespace, compute_fingerprint, score_parsers,
-    normalize_desc_for_fingerprint, ParserInput, StatementParser,
+    all_parsers, collapse_whitespace, compute_fingerprint, normalize_desc_for_fingerprint,
+    score_parsers, ParserInput, StatementParser,
 };
 use crate::models::{Account, AccountType, CategoryKind, CategorySource, TransactionView};
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -48,8 +49,10 @@ pub enum ImportOutcome {
         file_sha256: String,
         candidates: Vec<(String, f32)>,
     },
-    Imported(ImportSummary),
+    Imported(Box<ImportSummary>),
 }
+
+type PersistedImport = (Account, Option<String>, i64, Vec<i64>, usize);
 
 /// Read a file from disk and run the statement ingestion pipeline.
 pub fn import_file(
@@ -60,15 +63,7 @@ pub fn import_file(
     forced_parser: Option<&str>,
     forced_account_id: Option<i64>,
 ) -> Result<ImportOutcome> {
-    import_file_with_options(
-        db,
-        cfg,
-        key,
-        path,
-        forced_parser,
-        forced_account_id,
-        true,
-    )
+    import_file_with_options(db, cfg, key, path, forced_parser, forced_account_id, true)
 }
 
 /// Read a file from disk and run the statement ingestion pipeline with optional deferred transfer linking.
@@ -81,7 +76,7 @@ pub fn import_file_with_options(
     forced_account_id: Option<i64>,
     run_transfer_link: bool,
 ) -> Result<ImportOutcome> {
-    let bytes = std::fs::read(path)?;
+    let bytes = read_statement_file(path, cfg.max_statement_bytes)?;
     let filename = path
         .file_name()
         .and_then(|s| s.to_str())
@@ -134,6 +129,8 @@ pub fn import_bytes_with_options(
     forced_account_id: Option<i64>,
     run_transfer_link: bool,
 ) -> Result<ImportOutcome> {
+    validate_statement_size(bytes.len() as u64, cfg.max_statement_bytes)?;
+
     // 1. Check exact file SHA-256 duplicate
     let file_sha256 = sha256_hex(bytes);
     if let Some(statement_id) = db.statement_exists_by_sha256(&file_sha256)? {
@@ -148,7 +145,7 @@ pub fn import_bytes_with_options(
         filename: filename.to_string(),
         bytes: bytes.to_vec(),
         keep_full_addresses: cfg.keep_full_addresses,
-        max_pdf_bytes: cfg.max_pdf_bytes,
+        max_statement_bytes: cfg.max_statement_bytes,
         max_pdf_pages: cfg.max_pdf_pages,
     };
 
@@ -177,7 +174,7 @@ pub fn import_bytes_with_options(
 
     // 4-8. Persist account, statement, deduplicated transactions, and closing balance snapshot atomically
     db.conn().execute_batch("SAVEPOINT lfm_import_sp;")?;
-    let tx_res = (|| -> Result<(Account, Option<String>, i64, Vec<i64>, usize)> {
+    let tx_res = (|| -> Result<PersistedImport> {
         // 4. Upsert or look up forced account
         let account = if let Some(acc_id) = forced_account_id {
             db.get_account(acc_id)?
@@ -304,18 +301,26 @@ pub fn import_bytes_with_options(
             )),
         )?;
 
-        Ok((account, archived_path, statement_id, inserted_txn_ids, skipped_duplicates))
+        Ok((
+            account,
+            archived_path,
+            statement_id,
+            inserted_txn_ids,
+            skipped_duplicates,
+        ))
     })();
 
-    let (account, archived_path, statement_id, inserted_txn_ids, skipped_duplicates) = match tx_res {
+    let (account, archived_path, statement_id, inserted_txn_ids, skipped_duplicates) = match tx_res
+    {
         Ok(res) => {
-            db.conn().execute_batch("RELEASE SAVEPOINT lfm_import_sp;")?;
+            db.conn()
+                .execute_batch("RELEASE SAVEPOINT lfm_import_sp;")?;
             res
         }
         Err(e) => {
-            let _ = db
-                .conn()
-                .execute_batch("ROLLBACK TO SAVEPOINT lfm_import_sp; RELEASE SAVEPOINT lfm_import_sp;");
+            let _ = db.conn().execute_batch(
+                "ROLLBACK TO SAVEPOINT lfm_import_sp; RELEASE SAVEPOINT lfm_import_sp;",
+            );
             return Err(e);
         }
     };
@@ -328,7 +333,7 @@ pub fn import_bytes_with_options(
     };
 
     // 10. Return structured summary
-    Ok(ImportOutcome::Imported(ImportSummary {
+    Ok(ImportOutcome::Imported(Box::new(ImportSummary {
         statement_id,
         account,
         parser_name: parsed.parser_name,
@@ -347,7 +352,36 @@ pub fn import_bytes_with_options(
         inserted_txn_ids,
         warnings: parsed.warnings,
         archived_path,
-    }))
+    })))
+}
+
+fn validate_statement_size(size_bytes: u64, max_bytes: u64) -> Result<()> {
+    if size_bytes > max_bytes {
+        return Err(FinanceError::Parse(format!(
+            "Statement file size ({} bytes) exceeds configured limit ({} bytes).",
+            size_bytes, max_bytes
+        )));
+    }
+    Ok(())
+}
+
+fn read_statement_file(path: &Path, max_bytes: u64) -> Result<Vec<u8>> {
+    let metadata = std::fs::metadata(path)?;
+    if !metadata.is_file() {
+        return Err(FinanceError::Validation(format!(
+            "Statement path '{}' is not a regular file.",
+            path.display()
+        )));
+    }
+    validate_statement_size(metadata.len(), max_bytes)?;
+
+    let file = std::fs::File::open(path)?;
+    let mut limited = file.take(max_bytes.saturating_add(1));
+    let capacity = metadata.len().min(usize::MAX as u64) as usize;
+    let mut bytes = Vec::with_capacity(capacity);
+    limited.read_to_end(&mut bytes)?;
+    validate_statement_size(bytes.len() as u64, max_bytes)?;
+    Ok(bytes)
 }
 
 enum ParserChoice {
@@ -364,7 +398,7 @@ fn select_parser(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
     {
-        super::pdf::validate_pdf_bytes(&input.bytes, input.max_pdf_bytes)?;
+        super::pdf::validate_pdf_bytes(&input.bytes, input.max_statement_bytes)?;
     }
     if let Some(forced) = forced_parser {
         let p = all_parsers()
@@ -378,12 +412,14 @@ fn select_parser(
 
     let candidates = score_parsers(input, doc);
     let Some((best_name, best_score)) = candidates.first().cloned() else {
-        return Err(FinanceError::Parse("No statement parsers registered.".into()));
+        return Err(FinanceError::Parse(
+            "No statement parsers registered.".into(),
+        ));
     };
 
-    let close_runner_up = candidates.get(1).is_some_and(|(_, score)| {
-        *score >= 0.8 && best_score - score < 0.05
-    });
+    let close_runner_up = candidates
+        .get(1)
+        .is_some_and(|(_, score)| *score >= 0.8 && best_score - score < 0.05);
     if best_score < 0.8 || close_runner_up {
         return Ok(ParserChoice::NeedsConfirmation(candidates));
     }
@@ -524,11 +560,8 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
             .then_with(|| p1.txn_id_b.cmp(&p2.txn_id_b))
     });
 
-    let accounts: HashMap<i64, Account> = db
-        .list_accounts()?
-        .into_iter()
-        .map(|a| (a.id, a))
-        .collect();
+    let accounts: HashMap<i64, Account> =
+        db.list_accounts()?.into_iter().map(|a| (a.id, a)).collect();
 
     let cc_payment_cat_id = db
         .find_category_by_path("Transfers > Credit Card Payment")?
@@ -781,7 +814,10 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             None,
         )
         .unwrap();
-        assert!(matches!(dup_out, ImportOutcome::SkippedDuplicateFile { .. }));
+        assert!(matches!(
+            dup_out,
+            ImportOutcome::SkippedDuplicateFile { .. }
+        ));
 
         // 2. Import Savings -> links Find & Save ($200) across Chequing <-> Savings
         let out2 = import_bytes(
@@ -842,7 +878,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         assert_eq!(sum4.skipped_duplicates, 1);
 
         // Verify both internal transfers have shared transfer_group_id and Transfer category
-        let txns = db.query_transactions(&TransactionFilter::default()).unwrap();
+        let txns = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
         let grouped: Vec<_> = txns
             .iter()
             .filter(|v| v.txn.transfer_group_id.is_some())
@@ -855,6 +893,47 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         // Verify closing balance snapshots recorded
         let snaps = db.list_balance_snapshots().unwrap();
         assert_eq!(snaps.len(), 2);
+    }
+
+    #[test]
+    fn import_file_rejects_oversized_statement_before_parsing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(tmp.path());
+        cfg.max_statement_bytes = 8;
+        let db = Database::open_in_memory().unwrap();
+        let path = tmp.path().join("oversized.csv");
+        std::fs::write(&path, b"123456789").unwrap();
+
+        let err = import_file(&db, &cfg, None, &path, None, None).unwrap_err();
+        assert!(
+            matches!(err, FinanceError::Parse(ref msg) if msg.contains("Statement file size")),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn import_bytes_rejects_oversized_csv_before_detection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = test_config(tmp.path());
+        cfg.max_statement_bytes = 8;
+        let db = Database::open_in_memory().unwrap();
+
+        let err =
+            import_bytes(&db, &cfg, None, "activity.csv", b"123456789", None, None).unwrap_err();
+        assert!(
+            matches!(err, FinanceError::Parse(ref msg) if msg.contains("Statement file size")),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn statement_reader_rejects_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let err = read_statement_file(tmp.path(), 1024).unwrap_err();
+        assert!(
+            matches!(err, FinanceError::Validation(ref msg) if msg.contains("not a regular file")),
+            "unexpected error: {err}"
+        );
     }
 
     #[test]
@@ -1004,7 +1083,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         assert_eq!(sum2.linked_transfers, 0);
 
         // Nothing linked yet because transfer linking was deferred.
-        let before = db.query_transactions(&TransactionFilter::default()).unwrap();
+        let before = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
         assert!(before.iter().all(|v| v.txn.transfer_group_id.is_none()));
 
         // Running link_internal_transfers once links the deferred pair.
@@ -1043,9 +1124,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             let txn_date = base_date + chrono::Duration::days(i % 700);
             // Distinct non-transfer spending/refunds; deliberately include opposite signs with NO transfer signal.
             let amount_cents = if i % 10 == 0 {
-                (1_500 + (i % 50) * 100) as i64
+                1_500 + (i % 50) * 100
             } else {
-                -(1_500 + (i % 50) * 100) as i64
+                -(1_500 + (i % 50) * 100)
             };
             let desc = format!("LOCAL COFFEE ROASTERS #{}", i);
             let fp = compute_fingerprint(acc_id, txn_date, amount_cents, &desc, None, i as usize);
@@ -1200,7 +1281,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             }
         }
 
-        db.conn().execute_batch("RELEASE SAVEPOINT test_seed;").unwrap();
+        db.conn()
+            .execute_batch("RELEASE SAVEPOINT test_seed;")
+            .unwrap();
 
         let total_txns = db
             .query_transactions(&TransactionFilter::default())
@@ -1221,7 +1304,9 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
 
         // Verify every transfer group has exactly 2 opposite-sign legs on different accounts within ±3 days
         // and assigned a Transfer category.
-        let all = db.query_transactions(&TransactionFilter::default()).unwrap();
+        let all = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
         let mut by_group: HashMap<String, Vec<&TransactionView>> = HashMap::new();
         for view in &all {
             if let Some(gid) = &view.txn.transfer_group_id {
@@ -1233,7 +1318,12 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             assert_eq!(legs.len(), 2);
             assert_ne!(legs[0].txn.account_id, legs[1].txn.account_id);
             assert_eq!(legs[0].txn.amount_cents, -legs[1].txn.amount_cents);
-            assert!((legs[0].txn.txn_date - legs[1].txn.txn_date).num_days().abs() <= 3);
+            assert!(
+                (legs[0].txn.txn_date - legs[1].txn.txn_date)
+                    .num_days()
+                    .abs()
+                    <= 3
+            );
             assert_eq!(legs[0].category_kind, Some(CategoryKind::Transfer));
             assert_eq!(legs[1].category_kind, Some(CategoryKind::Transfer));
         }

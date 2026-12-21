@@ -68,6 +68,10 @@ fn default_auto_start_llama_server() -> bool {
     true
 }
 
+fn default_max_statement_bytes() -> u64 {
+    25 * 1024 * 1024
+}
+
 /// Application configuration persisted locally (never transmitted).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -87,8 +91,10 @@ pub struct AppConfig {
     pub ollama_embed_model: String,
     /// Ollama HTTP timeout in seconds.
     pub ollama_timeout_secs: u64,
-    /// Maximum allowed PDF file size in bytes (default: 25 MiB).
-    pub max_pdf_bytes: u64,
+    /// Maximum allowed statement input file size in bytes for CSV and PDF imports (default: 25 MiB).
+    /// Existing config files using the legacy `max_pdf_bytes` key are migrated by serde's alias.
+    #[serde(default = "default_max_statement_bytes", alias = "max_pdf_bytes")]
+    pub max_statement_bytes: u64,
     /// Maximum allowed PDF page count (default: 100 pages).
     pub max_pdf_pages: usize,
     /// Whether to keep full street addresses parsed from Amex statements (default: false for privacy).
@@ -150,7 +156,7 @@ impl AppConfig {
             ollama_model: "qwen2.5:7b-instruct".to_string(),
             ollama_embed_model: "nomic-embed-text:latest".to_string(),
             ollama_timeout_secs: 60,
-            max_pdf_bytes: 25 * 1024 * 1024,
+            max_statement_bytes: default_max_statement_bytes(),
             max_pdf_pages: 100,
             keep_full_addresses: false,
             outlier_threshold_cents: 50_000,
@@ -193,7 +199,8 @@ impl AppConfig {
             if cfg.db_path.as_os_str().is_empty() || !cfg.db_path.starts_with(&cfg.data_dir) {
                 cfg.db_path = cfg.data_dir.join("ledger.db");
             }
-            if cfg.archive_dir.as_os_str().is_empty() || !cfg.archive_dir.starts_with(&cfg.data_dir) {
+            if cfg.archive_dir.as_os_str().is_empty() || !cfg.archive_dir.starts_with(&cfg.data_dir)
+            {
                 cfg.archive_dir = cfg.data_dir.join("archive");
             }
             Ok(cfg)
@@ -238,7 +245,10 @@ pub fn validate_ollama_url_str(url_str: &str, allow_non_loopback: bool) -> Resul
             .ok_or_else(|| FinanceError::Security("Ollama URL missing host".into()))?;
         let is_loopback = if host.eq_ignore_ascii_case("localhost") {
             true
-        } else if let Ok(ip) = host.trim_matches(|c| c == '[' || c == ']').parse::<IpAddr>() {
+        } else if let Ok(ip) = host
+            .trim_matches(|c| c == '[' || c == ']')
+            .parse::<IpAddr>()
+        {
             ip.is_loopback()
         } else {
             false
@@ -320,6 +330,7 @@ mod tests {
         }"#;
         let cfg: AppConfig = serde_json::from_str(legacy_json).unwrap();
         assert_eq!(cfg.ai_backend, AiBackendMode::Auto);
+        assert_eq!(cfg.max_statement_bytes, 26_214_400);
         assert_eq!(cfg.llama_server_path, None);
         assert_eq!(cfg.llama_model_path, None);
         assert_eq!(cfg.llama_port, 11435);

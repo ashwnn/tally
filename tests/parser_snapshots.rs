@@ -1,10 +1,10 @@
+use lopdf::content::{Content, Operation};
+use lopdf::{dictionary, Document, Object, Stream};
 use tally::import::amex_csv::AmexCsvParser;
 use tally::import::rbc_chequing::RbcChequingParser;
 use tally::import::rbc_credit_card::RbcCreditCardParser;
 use tally::import::rbc_savings::RbcSavingsParser;
 use tally::import::{ParserInput, StatementParser};
-use lopdf::content::{Content, Operation};
-use lopdf::{dictionary, Document, Object, Stream};
 
 /// Helper that generates a real, valid, coordinate-positioned PDF in memory using `lopdf`.
 fn build_positioned_pdf(pages: &[Vec<(f32, f32, &str)>]) -> Vec<u8> {
@@ -71,7 +71,7 @@ fn snapshot_amex_canada_csv_fixture() {
         filename: "Amex_Statement_2025-07-01.csv".into(),
         bytes,
         keep_full_addresses: false,
-        max_pdf_bytes: 25 * 1024 * 1024,
+        max_statement_bytes: 25 * 1024 * 1024,
         max_pdf_pages: 100,
     };
     let parser = AmexCsvParser;
@@ -85,8 +85,14 @@ fn snapshot_amex_canada_csv_fixture() {
         Some("VANCOUVER")
     );
     // Verify same-day repeat charges preserved with distinct references
-    assert_eq!(result.transactions[3].reference.as_deref(), Some("320251610000001004"));
-    assert_eq!(result.transactions[4].reference.as_deref(), Some("320251610000001005"));
+    assert_eq!(
+        result.transactions[3].reference.as_deref(),
+        Some("320251610000001004")
+    );
+    assert_eq!(
+        result.transactions[4].reference.as_deref(),
+        Some("320251610000001005")
+    );
     // Verify payment normalized to positive cents
     assert_eq!(result.transactions[12].amount_cents, 50_000);
 
@@ -140,7 +146,7 @@ fn snapshot_rbc_savings_pdf_reconciles_to_the_cent() {
         filename: "SAVINGS__1234_Statement-1234_2020-10-05.pdf".into(),
         bytes: pdf,
         keep_full_addresses: false,
-        max_pdf_bytes: 25 * 1024 * 1024,
+        max_statement_bytes: 25 * 1024 * 1024,
         max_pdf_pages: 100,
     };
     let parser = RbcSavingsParser;
@@ -196,7 +202,7 @@ fn snapshot_rbc_chequing_pdf_carry_forward_and_wrapped_lines() {
         filename: "CHEQUING_2345_2020-04-03.pdf".into(),
         bytes: pdf,
         keep_full_addresses: false,
-        max_pdf_bytes: 25 * 1024 * 1024,
+        max_statement_bytes: 25 * 1024 * 1024,
         max_pdf_pages: 100,
     };
     let parser = RbcChequingParser;
@@ -204,7 +210,10 @@ fn snapshot_rbc_chequing_pdf_carry_forward_and_wrapped_lines() {
     let result = parser.parse(&input).unwrap();
     assert!(result.reconciled);
     assert_eq!(result.transactions.len(), 4);
-    assert_eq!(result.transactions[0].txn_date, result.transactions[1].txn_date);
+    assert_eq!(
+        result.transactions[0].txn_date,
+        result.transactions[1].txn_date
+    );
     assert!(result.transactions[0].raw_description.contains("ACME CORP"));
 
     insta::assert_yaml_snapshot!("rbc_chequing_2345", result);
@@ -217,7 +226,7 @@ fn rbc_chequing_rejects_58_byte_server_error_gracefully() {
         filename: "CHEQUING_2345_2020-04-03.pdf".into(),
         bytes,
         keep_full_addresses: false,
-        max_pdf_bytes: 25 * 1024 * 1024,
+        max_statement_bytes: 25 * 1024 * 1024,
         max_pdf_pages: 100,
     };
     let parser = RbcChequingParser;
@@ -228,7 +237,11 @@ fn rbc_chequing_rejects_58_byte_server_error_gracefully() {
 fn snapshot_rbc_credit_card_pdf_year_rollover_and_right_panel_crop() {
     let pdf = build_positioned_pdf(&[vec![
         (50.0, 755.0, "RBC Rewards+ Visa"),
-        (50.0, 740.0, "Statement from December 15, 2021 to January 14, 2022"),
+        (
+            50.0,
+            740.0,
+            "Statement from December 15, 2021 to January 14, 2022",
+        ),
         (50.0, 725.0, "Card number: 4514 **** **** 3456"),
         (50.0, 705.0, "Previous Balance"),
         (200.0, 705.0, "$400.00"),
@@ -264,13 +277,16 @@ fn snapshot_rbc_credit_card_pdf_year_rollover_and_right_panel_crop() {
         filename: "MasterCard_4567_2022-01-14.pdf".into(),
         bytes: pdf,
         keep_full_addresses: false,
-        max_pdf_bytes: 25 * 1024 * 1024,
+        max_statement_bytes: 25 * 1024 * 1024,
         max_pdf_pages: 100,
     };
     let parser = RbcCreditCardParser;
     assert!(parser.detect(&input) >= 0.85);
     let result = parser.parse(&input).unwrap();
-    assert!(result.reconciled, "Credit card statement must reconcile to the cent");
+    assert!(
+        result.reconciled,
+        "Credit card statement must reconcile to the cent"
+    );
     assert_eq!(result.reconciliation_diff_cents, Some(0));
     assert_eq!(result.account.last4, "3456");
     assert_eq!(result.transactions.len(), 3);

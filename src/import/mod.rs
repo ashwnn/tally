@@ -20,7 +20,7 @@ pub struct ParserInput {
     pub filename: String,
     pub bytes: Vec<u8>,
     pub keep_full_addresses: bool,
-    pub max_pdf_bytes: u64,
+    pub max_statement_bytes: u64,
     pub max_pdf_pages: usize,
 }
 
@@ -31,7 +31,7 @@ impl ParserInput {
             filename: filename.into(),
             bytes,
             keep_full_addresses: false,
-            max_pdf_bytes: 25 * 1024 * 1024,
+            max_statement_bytes: 25 * 1024 * 1024,
             max_pdf_pages: 100,
         }
     }
@@ -95,7 +95,11 @@ pub trait StatementParser: Send + Sync {
     }
 
     #[doc(hidden)]
-    fn parse_pdf(&self, input: &ParserInput, _doc: &pdf::PdfDocumentData) -> Result<StatementResult> {
+    fn parse_pdf(
+        &self,
+        input: &ParserInput,
+        _doc: &pdf::PdfDocumentData,
+    ) -> Result<StatementResult> {
         self.parse(input)
     }
 }
@@ -165,7 +169,11 @@ fn score_parsers_with_text(input: &ParserInput, text: Option<&str>) -> Vec<(Stri
 ///   returns `+raw_cents.saturating_abs()`.
 /// - When `is_credit_or_deposit` is `false` (bank withdrawal, fee, card purchase, interest charge),
 ///   returns `-raw_cents.saturating_abs()`.
-pub fn normalize_sign(raw_cents: i64, account_type: AccountType, is_credit_or_deposit: bool) -> i64 {
+pub fn normalize_sign(
+    raw_cents: i64,
+    account_type: AccountType,
+    is_credit_or_deposit: bool,
+) -> i64 {
     let mag = raw_cents.saturating_abs();
     match account_type {
         AccountType::Chequing
@@ -217,7 +225,7 @@ pub fn assign_year_with_rollover(
             } else {
                 0
             };
-            if dist <= 60 && best.map_or(true, |(b_dist, _)| dist < b_dist) {
+            if dist <= 60 && best.is_none_or(|(b_dist, _)| dist < b_dist) {
                 best = Some((dist, d));
             }
         }
@@ -429,13 +437,17 @@ pub(crate) fn extract_month_days(s: &str) -> Vec<(u32, u32)> {
     let mut out = Vec::new();
     for caps in MONTH_DAY_RE.captures_iter(s) {
         if let (Some(d), Some(m)) = (caps.name("d1"), caps.name("m1")) {
-            if let (Some(month), Ok(day)) = (parse_month_abbrev(m.as_str()), d.as_str().parse::<u32>()) {
+            if let (Some(month), Ok(day)) =
+                (parse_month_abbrev(m.as_str()), d.as_str().parse::<u32>())
+            {
                 if (1..=31).contains(&day) {
                     out.push((month, day));
                 }
             }
         } else if let (Some(m), Some(d)) = (caps.name("m2"), caps.name("d2")) {
-            if let (Some(month), Ok(day)) = (parse_month_abbrev(m.as_str()), d.as_str().parse::<u32>()) {
+            if let (Some(month), Ok(day)) =
+                (parse_month_abbrev(m.as_str()), d.as_str().parse::<u32>())
+            {
                 if (1..=31).contains(&day) {
                     out.push((month, day));
                 }

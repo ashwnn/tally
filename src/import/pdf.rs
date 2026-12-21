@@ -43,11 +43,13 @@ pub struct PdfDocumentData {
 }
 
 pub(crate) fn has_pdf_header(bytes: &[u8]) -> bool {
-    bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-")
+    bytes[..bytes.len().min(1024)]
+        .windows(5)
+        .any(|w| w == b"%PDF-")
 }
 
 pub(crate) fn extract_statement_pdf(input: &super::ParserInput) -> Result<PdfDocumentData> {
-    extract_pdf_spans(&input.bytes, input.max_pdf_bytes, input.max_pdf_pages)
+    extract_pdf_spans(&input.bytes, input.max_statement_bytes, input.max_pdf_pages)
 }
 
 /// Validate PDF byte bounds and `%PDF-` header before invoking any parser backend.
@@ -66,10 +68,13 @@ pub fn validate_pdf_bytes(bytes: &[u8], max_bytes: u64) -> Result<()> {
     }
     if !has_pdf_header(bytes) {
         if bytes.starts_with(b"{")
-            && bytes[..bytes.len().min(1024)].windows(8).any(|w| w == b"DOCS-000")
+            && bytes[..bytes.len().min(1024)]
+                .windows(8)
+                .any(|w| w == b"DOCS-000")
         {
             return Err(FinanceError::Parse(
-                "The bank returned a download error (DOCS-000). Download the statement again.".into(),
+                "The bank returned a download error (DOCS-000). Download the statement again."
+                    .into(),
             ));
         }
         return Err(FinanceError::Parse(format!(
@@ -103,23 +108,11 @@ pub fn extract_pdf_spans(
 }
 
 fn try_bind_pdfium() -> Option<Pdfium> {
-    let local = Pdfium::pdfium_platform_library_name_at_path("./");
-    if let Ok(bindings) = Pdfium::bind_to_library(local) {
-        return Some(Pdfium::new(bindings));
-    }
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            let dir_str = dir.to_string_lossy();
-            let exe_lib = Pdfium::pdfium_platform_library_name_at_path(dir_str.as_ref());
-            if let Ok(bindings) = Pdfium::bind_to_library(exe_lib) {
-                return Some(Pdfium::new(bindings));
-            }
-        }
-    }
-    if let Ok(bindings) = Pdfium::bind_to_system_library() {
-        return Some(Pdfium::new(bindings));
-    }
-    None
+    let exe_path = std::env::current_exe().ok()?;
+    let dir = exe_path.parent()?;
+    let library_path = Pdfium::pdfium_platform_library_name_at_path(dir);
+    let bindings = Pdfium::bind_to_library(library_path).ok()?;
+    Some(Pdfium::new(bindings))
 }
 
 #[allow(deprecated)]
@@ -166,7 +159,14 @@ fn extract_pdf_spans_pdfium(
                 continue;
             };
             if u == "\r" || u == "\n" {
-                flush_span(&mut spans, page_num, span_x, span_y, &mut buf, &mut has_active);
+                flush_span(
+                    &mut spans,
+                    page_num,
+                    span_x,
+                    span_y,
+                    &mut buf,
+                    &mut has_active,
+                );
                 continue;
             }
             let Ok(bounds) = ch.loose_bounds() else {
@@ -195,7 +195,14 @@ fn extract_pdf_spans_pdfium(
                 let gap = left - prev_right;
                 let large_jump = gap > 6.0 || gap < -4.0;
                 if y_changed || large_jump {
-                    flush_span(&mut spans, page_num, span_x, span_y, &mut buf, &mut has_active);
+                    flush_span(
+                        &mut spans,
+                        page_num,
+                        span_x,
+                        span_y,
+                        &mut buf,
+                        &mut has_active,
+                    );
                     span_x = left;
                     span_y = bottom;
                     buf.push_str(&u);
@@ -207,7 +214,14 @@ fn extract_pdf_spans_pdfium(
                 prev_right = right.max(left + 2.0);
             }
         }
-        flush_span(&mut spans, page_num, span_x, span_y, &mut buf, &mut has_active);
+        flush_span(
+            &mut spans,
+            page_num,
+            span_x,
+            span_y,
+            &mut buf,
+            &mut has_active,
+        );
         pages.push(spans);
     }
 
@@ -271,9 +285,13 @@ pub fn extract_pdf_spans_lopdf(
     for (idx, (&_page_no, &page_id)) in pages_map.iter().enumerate() {
         let page_num = idx + 1;
         let max_stream_bytes = max_bytes.min(usize::MAX as u64) as usize;
-        let content_bytes = doc.get_page_content_with_limit(page_id, max_stream_bytes).map_err(|err| FinanceError::Parse(format!(
-            "Failed to read content on PDF page {page_num}: {err}"
-        )))?;
+        let content_bytes = doc
+            .get_page_content_with_limit(page_id, max_stream_bytes)
+            .map_err(|err| {
+                FinanceError::Parse(format!(
+                    "Failed to read content on PDF page {page_num}: {err}"
+                ))
+            })?;
 
         let page_fonts = doc.get_page_fonts(page_id).unwrap_or_default();
         let page_xobjects = collect_page_xobjects(&doc, page_id);
@@ -290,7 +308,10 @@ pub fn extract_pdf_spans_lopdf(
             &mut state,
             &mut stack,
             &mut spans,
-            &mut FormBudget { invocations: 4096, bytes: max_stream_bytes },
+            &mut FormBudget {
+                invocations: 4096,
+                bytes: max_stream_bytes,
+            },
             0,
         )?;
         pages.push(spans);
@@ -597,14 +618,7 @@ fn interpret_content_stream(
             }
             "TJ" => {
                 if let Some(Object::Array(items)) = op.operands.first() {
-                    emit_tj_array(
-                        page_num,
-                        state,
-                        &mut tm,
-                        items,
-                        &decode_str,
-                        spans,
-                    );
+                    emit_tj_array(page_num, state, &mut tm, items, &decode_str, spans);
                 }
             }
             "Do" => {
@@ -640,7 +654,8 @@ fn interpret_content_stream(
                                                 obj_to_f32(&arr[4]),
                                                 obj_to_f32(&arr[5]),
                                             ) {
-                                                state.ctm = mul_matrix(&[a, b, c, d, e, f], &state.ctm);
+                                                state.ctm =
+                                                    mul_matrix(&[a, b, c, d, e, f], &state.ctm);
                                             }
                                         }
                                     }
@@ -663,18 +678,20 @@ fn interpret_content_stream(
                                 if let Some(form_bytes) = &form_bytes {
                                     budget.bytes = budget.bytes.saturating_sub(form_bytes.len());
                                 }
-                                let _ = form_bytes.map(|form_bytes| interpret_content_stream(
-                                    doc,
-                                    &form_bytes,
-                                    &form_fonts,
-                                    &form_xobjects,
-                                    page_num,
-                                    state,
-                                    stack,
-                                    spans,
-                                    budget,
-                                    depth + 1,
-                                ));
+                                let _ = form_bytes.map(|form_bytes| {
+                                    interpret_content_stream(
+                                        doc,
+                                        &form_bytes,
+                                        &form_fonts,
+                                        &form_xobjects,
+                                        page_num,
+                                        state,
+                                        stack,
+                                        spans,
+                                        budget,
+                                        depth + 1,
+                                    )
+                                });
                                 stack.truncate(saved_stack_len);
                                 *state = saved_state;
                             }
@@ -758,7 +775,10 @@ fn emit_tj_array<F>(
 
                 if dx_user.abs() > 6.0 {
                     flush_span(spans, page_num, span_x, span_y, &mut buf, &mut active);
-                } else if dx_user >= 0.15 * state.font_size.abs() * scale_x && active && !buf.ends_with(' ') {
+                } else if dx_user >= 0.15 * state.font_size.abs() * scale_x
+                    && active
+                    && !buf.ends_with(' ')
+                {
                     buf.push(' ');
                 }
                 *tm = mul_matrix(&[1.0, 0.0, 0.0, 1.0, dx_text, 0.0], tm);
@@ -773,7 +793,9 @@ fn emit_tj_array<F>(
 fn fallback_decode_pdf_bytes(bytes: &[u8]) -> String {
     if bytes.len() >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF {
         let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect();
         return String::from_utf16_lossy(&units);
@@ -813,8 +835,8 @@ pub fn group_spans_into_rows(
         .filter(|s| s.page == page)
         .filter(|s| !s.text.trim().is_empty())
         .filter(|s| s.x.is_finite() && s.y.is_finite())
-        .filter(|s| x_min.map_or(true, |min_x| s.x >= min_x))
-        .filter(|s| x_max.map_or(true, |max_x| s.x <= max_x))
+        .filter(|s| x_min.is_none_or(|min_x| s.x >= min_x))
+        .filter(|s| x_max.is_none_or(|max_x| s.x <= max_x))
         .cloned()
         .collect();
 
@@ -970,7 +992,11 @@ mod tests {
         assert_eq!(error_payload.len(), 56);
         let err = extract_pdf_spans(error_payload, 25 * 1024 * 1024, 100).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("missing %PDF- header"), "unexpected err: {}", msg);
+        assert!(
+            msg.contains("missing %PDF- header"),
+            "unexpected err: {}",
+            msg
+        );
         assert!(msg.contains("56 bytes"), "unexpected err: {}", msg);
     }
 
@@ -1059,7 +1085,8 @@ mod tests {
             });
             let content_id = doc.add_object(lopdf::Stream::new(
                 dictionary! {},
-                b"q 1 0 0 1 10 0 cm /Fm1 Do Q BT /F1 10 Tf 1 0 0 1 50 600 Tm (AFTER) Tj ET".to_vec(),
+                b"q 1 0 0 1 10 0 cm /Fm1 Do Q BT /F1 10 Tf 1 0 0 1 50 600 Tm (AFTER) Tj ET"
+                    .to_vec(),
             ));
             let page_id = doc.add_object(dictionary! {
                 "Type" => "Page",
@@ -1087,7 +1114,10 @@ mod tests {
 
         let small = build("INSIDE FORM", true);
         let doc = extract_pdf_spans_lopdf(&small, 1024 * 1024, 10).unwrap();
-        let texts: Vec<(&str, f32)> = doc.pages[0].iter().map(|s| (s.text.as_str(), s.x)).collect();
+        let texts: Vec<(&str, f32)> = doc.pages[0]
+            .iter()
+            .map(|s| (s.text.as_str(), s.x))
+            .collect();
         assert_eq!(texts, vec![("INSIDE FORM", 60.0), ("AFTER", 50.0)]);
 
         // A form stream that inflates far beyond the configured byte limit is not expanded.
