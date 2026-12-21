@@ -24,7 +24,7 @@ rusqlite_migration = "2.9"
 
 # Parsing (CSV & PDF)
 csv = "1.3"
-lopdf = "0.47"
+lopdf = "0.48"
 pdfium-render = "0.8"
 
 # Serialization & Data
