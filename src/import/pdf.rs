@@ -936,8 +936,8 @@ pub(crate) mod test_pdf_builder {
                         Object::Integer(0),
                         Object::Integer(0),
                         Object::Integer(1),
-                        Object::Real(x),
-                        Object::Real(y),
+                        Object::Real(x as f64),
+                        Object::Real(y as f64),
                     ],
                 ));
                 ops.push(Operation::new("Tj", vec![Object::string_literal(text)]));

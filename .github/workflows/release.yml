@@ -36,8 +36,8 @@ jobs:
             if ($remoteTag) { throw "Tag $tag already exists without a release" }
             "exists=false" >> $env:GITHUB_OUTPUT
           }
-      - uses: dtolnay/rust-toolchain@master
-        if: steps.version.outputs.exists == 'false'
+      # No toolchain action needed: runner rustup auto-installs the pinned
+      # toolchain from rust-toolchain.toml on first cargo call.
       - name: Test
         if: steps.version.outputs.exists == 'false'
         run: cargo test --locked

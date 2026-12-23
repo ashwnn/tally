@@ -107,13 +107,14 @@ impl SoftwareRenderer {
     /// Apply `textures_delta.set` BEFORE rasterizing the current frame.
     /// Supports both full texture replacement (`pos == None`) and sub-rectangle updates (`pos == Some([px, py])`).
     pub fn apply_textures_set(&mut self, delta: &egui::TexturesDelta) {
-        for (id, image_delta) in &delta.set {
+        for (id, image_deltas) in &delta.set {
+            for image_delta in image_deltas {
             let (src_w, src_h, src_pixels): (usize, usize, Vec<[u8; 4]>) = match &image_delta.image
             {
                 egui::ImageData::Color(color_img) => (
-                    color_img.size[0],
-                    color_img.size[1],
-                    color_img.pixels.iter().map(|c| c.to_array()).collect(),
+                    color_img.size()[0],
+                    color_img.size()[1],
+                    color_img.pixels().iter().map(|c| c.to_array()).collect(),
                 ),
             };
 
@@ -156,6 +157,7 @@ impl SoftwareRenderer {
                         pixels: src_pixels,
                     },
                 );
+            }
             }
         }
     }
@@ -724,7 +726,7 @@ impl VisualHarness {
         let start = Instant::now();
         app.dark_mode = dark_mode;
         apply_theme(&self.ctx, dark_mode);
-        let bg_color = self.ctx.style().visuals.panel_fill;
+        let bg_color = self.ctx.global_style().visuals.panel_fill;
 
         // Run 3 warmup frames with 0.25s steps so egui layout sizing, ScrollAreas,
         // Window fade-in animations, and egui_plot auto-bounds settle 100%.
@@ -739,7 +741,7 @@ impl VisualHarness {
                 time: Some(self.frame_time),
                 ..Default::default()
             };
-            let output = self.ctx.run(raw_input, |ctx| app.render_ui(ctx));
+            let output = self.ctx.run_ui(raw_input, |ui| app.render_ui(ui));
             self.renderer.apply_textures_set(&output.textures_delta);
             if step < 2 {
                 self.renderer.apply_textures_free(&output.textures_delta);
@@ -1899,19 +1901,19 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
     // 1) Initial 4x4 red texture
     let base_img = egui::ColorImage::filled([4, 4], Color32::from_rgb(200, 40, 40));
     let mut delta_full = egui::TexturesDelta::default();
-    delta_full.set.push((
+    delta_full.push(
         tex_id,
         egui::epaint::ImageDelta::full(base_img, egui::TextureOptions::LINEAR),
-    ));
+    );
     renderer.apply_textures_set(&delta_full);
 
     // 2) Partial 2x2 green sub-rect update at (2, 2)
     let patch_img = egui::ColorImage::filled([2, 2], Color32::from_rgb(40, 220, 60));
     let mut delta_part = egui::TexturesDelta::default();
-    delta_part.set.push((
+    delta_part.push(
         tex_id,
         egui::epaint::ImageDelta::partial([2, 2], patch_img, egui::TextureOptions::LINEAR),
-    ));
+    );
     renderer.apply_textures_set(&delta_part);
 
     let tex = renderer.textures.get(&tex_id).expect("texture present");
@@ -1945,7 +1947,7 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
 
     // 4) Free texture
     let mut delta_free = egui::TexturesDelta::default();
-    delta_free.free.push(tex_id);
+    delta_free.free(tex_id);
     renderer.apply_textures_free(&delta_free);
     assert!(!renderer.textures.contains_key(&tex_id));
 }

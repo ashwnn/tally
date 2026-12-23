@@ -15,11 +15,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-        # No toolchain input: dtolnay/rust-toolchain reads rust-toolchain.toml,
-        # keeping CI on the same pinned rustc/clippy as local development.
-      - uses: dtolnay/rust-toolchain@master
-        with:
-          components: rustfmt, clippy
+        # No toolchain action needed: runner rustup auto-installs the pinned
+        # toolchain and components from rust-toolchain.toml on first cargo call.
       - uses: Swatinem/rust-cache@v2
       - name: Format
         run: cargo fmt --check

@@ -613,8 +613,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
-                app.render_ui(ctx);
+            let _ = ctx.run_ui(raw, |ui| {
+                app.render_ui(ui);
             });
         }
 
@@ -631,7 +631,7 @@ mod tests {
             .unwrap()
             .cash_flow
             .runway_months = Some(-1.0);
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_ui(ctx));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
         assert_eq!(
             app.burn_state
                 .cache
@@ -643,7 +643,7 @@ mod tests {
         );
 
         app.mark_dirty();
-        let _ = ctx.run(egui::RawInput::default(), |ctx| app.render_ui(ctx));
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
         assert_eq!(
             app.burn_state
                 .cache

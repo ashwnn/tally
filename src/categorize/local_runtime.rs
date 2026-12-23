@@ -1,7 +1,7 @@
 use crate::categorize::ollama::{
     build_classify_json_schema, build_classify_system_prompt, build_classify_user_payload,
-    error_body_snippet, parse_and_validate_classify_response, read_json, FewShotExample,
-    LearnedCorrection, LlmClassifyInput, LlmClassifyOutput,
+    build_loopback_agent, ensure_success_status, parse_and_validate_classify_response, read_json,
+    FewShotExample, LearnedCorrection, LlmClassifyInput, LlmClassifyOutput,
 };
 use crate::config::{AiBackendMode, AppConfig};
 use crate::error::{FinanceError, Result};
@@ -474,10 +474,7 @@ impl LlamaServerManager {
 
         // Poll `/health` briefly (up to 10 seconds) so callers get a ready server.
         let health_url = format!("{}/health", endpoint);
-        let agent = ureq::AgentBuilder::new()
-            .timeout(Duration::from_millis(600))
-            .redirects(0)
-            .build();
+        let agent = build_loopback_agent(Duration::from_millis(600));
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut ready = false;
 
@@ -651,10 +648,7 @@ impl LlamaOpenAiClient {
         let validated = validate_loopback_only_url(base_url)?;
         let normalized = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new()
-            .timeout(timeout)
-            .redirects(0)
-            .build();
+        let agent = build_loopback_agent(timeout);
         Ok(Self {
             base_url: normalized,
             model_name: model_name.unwrap_or_else(|| "local-gguf".to_string()),
@@ -683,22 +677,27 @@ impl LlamaOpenAiClient {
     /// Verify `llama-server` reachability via `/health` (falling back to `/v1/models`).
     pub fn health_check(&self) -> Result<()> {
         let health_url = format!("{}/health", self.base_url);
-        match self.agent.get(&health_url).call() {
-            Ok(resp) if resp.status() == 200 => Ok(()),
-            Ok(resp) => Err(FinanceError::Ollama(format!(
-                "llama-server /health returned HTTP {}",
-                resp.status()
-            ))),
-            Err(ureq::Error::Status(404, _)) => {
-                let models_url = format!("{}/v1/models", self.base_url);
-                self.agent
-                    .get(&models_url)
-                    .call()
-                    .map_err(|e| map_llama_err("llama-server /v1/models", e))?;
-                Ok(())
-            }
-            Err(e) => Err(map_llama_err("llama-server /health", e)),
+        let resp = match self.agent.get(&health_url).call() {
+            Ok(resp) => resp,
+            Err(e) => return Err(map_llama_err("llama-server /health", e)),
+        };
+        if resp.status() == 200 {
+            return Ok(());
         }
+        if resp.status() == 404 {
+            let models_url = format!("{}/v1/models", self.base_url);
+            let resp = self
+                .agent
+                .get(&models_url)
+                .call()
+                .map_err(|e| map_llama_err("llama-server /v1/models", e))?;
+            ensure_success_status("llama-server /v1/models", resp)?;
+            return Ok(());
+        }
+        Err(FinanceError::Ollama(format!(
+            "llama-server /health returned HTTP {}",
+            resp.status()
+        )))
     }
 
     /// Request an embedding vector via POST `/v1/embeddings`.
@@ -711,8 +710,9 @@ impl LlamaOpenAiClient {
         let resp = self
             .agent
             .post(&url)
-            .send_json(payload)
+            .send_json(&payload)
             .map_err(|e| map_llama_err("llama-server /v1/embeddings", e))?;
+        let resp = ensure_success_status("llama-server /v1/embeddings", resp)?;
         let parsed: OpenAiEmbedResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /v1/embeddings JSON: {}", e))
         })?;
@@ -774,26 +774,30 @@ impl LlamaOpenAiClient {
             ]
         });
 
-        let resp = match self.agent.post(&chat_url).send_json(body_schema) {
+        let first_resp = match self.agent.post(&chat_url).send_json(&body_schema) {
             Ok(r) => r,
-            Err(ureq::Error::Status(400 | 422, _)) => {
-                // Fallback for older llama-server builds that only accept json_object.
-                let body_obj = json!({
-                    "model": self.model_name,
-                    "temperature": 0.0,
-                    "response_format": { "type": "json_object" },
-                    "messages": [
-                        { "role": "system", "content": system_prompt },
-                        { "role": "user", "content": user_payload }
-                    ]
-                });
-                self.agent
-                    .post(&chat_url)
-                    .send_json(body_obj)
-                    .map_err(|e| map_llama_err("llama-server /v1/chat/completions", e))?
-            }
             Err(e) => return Err(map_llama_err("llama-server /v1/chat/completions", e)),
         };
+        let first_status = first_resp.status().as_u16();
+        let resp = if first_status == 400 || first_status == 422 {
+            // Fallback for older llama-server builds that only accept json_object.
+            let body_obj = json!({
+                "model": self.model_name,
+                "temperature": 0.0,
+                "response_format": { "type": "json_object" },
+                "messages": [
+                    { "role": "system", "content": system_prompt },
+                    { "role": "user", "content": user_payload }
+                ]
+            });
+            self.agent
+                .post(&chat_url)
+                .send_json(&body_obj)
+                .map_err(|e| map_llama_err("llama-server /v1/chat/completions", e))?
+        } else {
+            first_resp
+        };
+        let resp = ensure_success_status("llama-server /v1/chat/completions", resp)?;
 
         let chat: OpenAiChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!(
@@ -829,8 +833,9 @@ impl LlamaOpenAiClient {
         let resp = self
             .agent
             .post(&chat_url)
-            .send_json(body)
+            .send_json(&body)
             .map_err(|e| map_llama_err("llama-server /v1/chat/completions", e))?;
+        let resp = ensure_success_status("llama-server /v1/chat/completions", resp)?;
         let chat: OpenAiChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!(
                 "Failed to parse /v1/chat/completions response JSON: {}",
@@ -848,15 +853,9 @@ impl LlamaOpenAiClient {
 }
 
 fn map_llama_err(context: &str, err: ureq::Error) -> FinanceError {
-    match err {
-        ureq::Error::Status(code, resp) => {
-            let body = error_body_snippet(resp);
-            FinanceError::Ollama(format!("{} failed (HTTP {}): {}", context, code, body))
-        }
-        ureq::Error::Transport(t) => {
-            FinanceError::Ollama(format!("{} transport error: {}", context, t))
-        }
-    }
+    // With `http_status_as_error(false)` only transport-level failures (connect, IO, timeout,
+    // protocol) reach this path; HTTP statuses are handled via `ensure_success_status`.
+    FinanceError::Ollama(format!("{} transport error: {}", context, err))
 }
 
 #[cfg(test)]

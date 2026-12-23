@@ -486,7 +486,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             let avail_w = ui.available_width();
             let side_by_side = avail_w >= 820.0;
             let width_bucket = (avail_w / 16.0).round() as i32;
-            let card_h_id = egui::Id::new("goals_side_by_side_card_h");
+            let card_h_id = egui::Id::unique("goals_side_by_side_card_h");
             let cached_h: Option<(i32, f32)> = ui.ctx().data(|d| d.get_temp(card_h_id));
             let target_inner_h = if side_by_side {
                 cached_h
@@ -1050,8 +1050,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
-                app.render_ui(ctx);
+            let _ = ctx.run_ui(raw, |ui| {
+                app.render_ui(ui);
             });
         }
     }

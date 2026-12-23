@@ -121,7 +121,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
-    ctx.style_mut(|style| {
+    ctx.global_style_mut(|style| {
         style.visuals = visuals;
         style.spacing.item_spacing = egui::vec2(12.0, 9.0);
         style.spacing.button_padding = egui::vec2(12.0, 6.0);
@@ -483,7 +483,7 @@ mod tests {
         let ctx = egui::Context::default();
         for dark in [true, false] {
             apply_theme(&ctx, dark);
-            let style = ctx.style();
+            let style = ctx.global_style();
             assert_eq!(style.spacing.item_spacing, egui::vec2(12.0, 9.0));
             assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0));
             assert_eq!(style.spacing.window_margin, egui::Margin::same(16));
@@ -504,8 +504,8 @@ mod tests {
                     )),
                     ..Default::default()
                 };
-                let _ = ctx.run(raw, |ctx| {
-                    egui::CentralPanel::default().show(ctx, |ui| {
+                let _ = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
                         let items = vec![
                             KpiItem {
                                 title: "Total Spend",

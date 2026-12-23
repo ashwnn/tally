@@ -19,7 +19,7 @@ scripts/verify.ps1
 
 This mirrors the CI pipeline exactly: `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked` (which includes the visual layout audit in `tests/visual_ui.rs`), `cargo audit`, and the site production build. Use `-SkipSite` when a change cannot affect `site/`.
 
-Note: the CI workflow in `.github/workflows/ci.yml` is currently untested scaffolding — it was added while GitHub Actions credits were unavailable and has not yet executed on hosted runners. Until it is enabled, the local script above is the canonical quality gate.
+Note: the CI workflow in `.github/workflows/ci.yml` is maintained but GitHub Actions credits are currently exhausted, so it cannot execute on hosted runners. The local script above is the canonical quality gate.
 
 ## Submit a pull request
 

@@ -103,10 +103,7 @@ impl OllamaClient {
         let validated = config.validate_ollama_url()?;
         let base_url = validated.as_str().trim_end_matches('/').to_string();
         let timeout = Duration::from_secs(config.ollama_timeout_secs.max(1));
-        let agent = ureq::AgentBuilder::new()
-            .timeout(timeout)
-            .redirects(0)
-            .build();
+        let agent = build_loopback_agent(timeout);
 
         Ok(Self {
             base_url,
@@ -136,6 +133,7 @@ impl OllamaClient {
             .get(&url)
             .call()
             .map_err(|e| map_ureq_err("Ollama health check", e))?;
+        let resp = ensure_success_status("Ollama health check", resp)?;
         let tags: TagsResponse = read_json(resp)
             .map_err(|e| FinanceError::Ollama(format!("Failed to parse /api/tags JSON: {}", e)))?;
         Ok(tags.models.into_iter().map(|m| m.name).collect())
@@ -150,29 +148,32 @@ impl OllamaClient {
             "input": text,
         });
 
-        match self.agent.post(&embed_url).send_json(payload) {
-            Ok(resp) => {
-                let parsed: EmbedResponse = read_json(resp).map_err(|e| {
-                    FinanceError::Ollama(format!("Failed to parse /api/embed JSON: {}", e))
-                })?;
-                if let Some(mut vecs) = parsed.embeddings {
-                    if let Some(first) = vecs.drain(..).next() {
-                        if !first.is_empty() {
-                            return Ok(first);
-                        }
-                    }
-                }
-                if let Some(vec) = parsed.embedding {
-                    if !vec.is_empty() {
-                        return Ok(vec);
-                    }
-                }
-                // Fallback if response shape didn't contain embeddings
-                self.embed_legacy(text)
-            }
-            Err(ureq::Error::Status(404 | 405, _)) => self.embed_legacy(text),
-            Err(e) => Err(map_ureq_err("Ollama /api/embed", e)),
+        let resp = match self.agent.post(&embed_url).send_json(&payload) {
+            Ok(resp) => resp,
+            Err(e) => return Err(map_ureq_err("Ollama /api/embed", e)),
+        };
+        let status = resp.status().as_u16();
+        if status == 404 || status == 405 {
+            return self.embed_legacy(text);
         }
+        let resp = ensure_success_status("Ollama /api/embed", resp)?;
+        let parsed: EmbedResponse = read_json(resp).map_err(|e| {
+            FinanceError::Ollama(format!("Failed to parse /api/embed JSON: {}", e))
+        })?;
+        if let Some(mut vecs) = parsed.embeddings {
+            if let Some(first) = vecs.drain(..).next() {
+                if !first.is_empty() {
+                    return Ok(first);
+                }
+            }
+        }
+        if let Some(vec) = parsed.embedding {
+            if !vec.is_empty() {
+                return Ok(vec);
+            }
+        }
+        // Fallback if response shape didn't contain embeddings
+        self.embed_legacy(text)
     }
 
     fn embed_legacy(&self, text: &str) -> Result<Vec<f32>> {
@@ -184,8 +185,9 @@ impl OllamaClient {
         let resp = self
             .agent
             .post(&legacy_url)
-            .send_json(payload)
+            .send_json(&payload)
             .map_err(|e| map_ureq_err("Ollama /api/embeddings", e))?;
+        let resp = ensure_success_status("Ollama /api/embeddings", resp)?;
         let parsed: LegacyEmbedResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/embeddings JSON: {}", e))
         })?;
@@ -256,8 +258,9 @@ impl OllamaClient {
         let resp = self
             .agent
             .post(&chat_url)
-            .send_json(body)
+            .send_json(&body)
             .map_err(|e| map_ureq_err("Ollama /api/chat classify_batch", e))?;
+        let resp = ensure_success_status("Ollama /api/chat classify_batch", resp)?;
 
         let chat: ChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/chat response JSON: {}", e))
@@ -292,8 +295,9 @@ impl OllamaClient {
         let resp = self
             .agent
             .post(&chat_url)
-            .send_json(body)
+            .send_json(&body)
             .map_err(|e| map_ureq_err("Ollama /api/chat", e))?;
+        let resp = ensure_success_status("Ollama /api/chat", resp)?;
 
         let chat: ChatResponse = read_json(resp).map_err(|e| {
             FinanceError::Ollama(format!("Failed to parse /api/chat response JSON: {}", e))
@@ -431,16 +435,54 @@ pub(crate) fn parse_and_validate_classify_response(
 
 const MAX_LLM_TEXT_CHARS: usize = 240;
 
-/// Decode a JSON body through `into_string`, which caps responses at 10 MB (`into_json` is unbounded).
-pub(crate) fn read_json<T: serde::de::DeserializeOwned>(
-    resp: ureq::Response,
-) -> std::io::Result<T> {
-    let body = resp.into_string()?;
+/// Shared HTTP agent configuration for loopback-only local AI servers (Ollama, llama-server).
+///
+/// `http_status_as_error(false)` keeps every response on the success path so callers can inspect
+/// the status code for endpoint fallback logic and include response bodies in error messages.
+pub(crate) fn build_loopback_agent(timeout: Duration) -> ureq::Agent {
+    let config = ureq::Agent::config_builder()
+        .timeout_global(Some(timeout))
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build();
+    config.into()
+}
+
+/// Response type produced by ureq 3 agents (`http` crate response over a ureq body).
+pub(crate) type AgentResponse = ureq::http::Response<ureq::Body>;
+
+/// Return the response when it carries a 2xx status, otherwise build an error that includes
+/// a truncated copy of the response body (local AI servers put useful details there).
+pub(crate) fn ensure_success_status(context: &str, resp: AgentResponse) -> Result<AgentResponse> {
+    if resp.status().is_success() {
+        Ok(resp)
+    } else {
+        let code = resp.status().as_u16();
+        let body = error_body_snippet(resp);
+        Err(FinanceError::Ollama(format!(
+            "{} failed (HTTP {}): {}",
+            context, code, body
+        )))
+    }
+}
+
+/// Decode a JSON body through `read_to_string`, which caps responses at 10 MB by default.
+pub(crate) fn read_json<T: serde::de::DeserializeOwned>(resp: AgentResponse) -> std::io::Result<T> {
+    let body = resp
+        .into_body()
+        .read_to_string()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
     serde_json::from_str(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 
-pub(crate) fn error_body_snippet(resp: ureq::Response) -> String {
-    truncate_chars(&resp.into_string().unwrap_or_default(), 500)
+pub(crate) fn error_body_snippet(resp: AgentResponse) -> String {
+    truncate_chars(
+        &resp
+            .into_body()
+            .read_to_string()
+            .unwrap_or_default(),
+        500,
+    )
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
@@ -475,15 +517,9 @@ fn strip_json_fences(s: &str) -> &str {
 }
 
 fn map_ureq_err(context: &str, err: ureq::Error) -> FinanceError {
-    match err {
-        ureq::Error::Status(code, resp) => {
-            let body = error_body_snippet(resp);
-            FinanceError::Ollama(format!("{} failed (HTTP {}): {}", context, code, body))
-        }
-        ureq::Error::Transport(t) => {
-            FinanceError::Ollama(format!("{} transport error: {}", context, t))
-        }
-    }
+    // With `http_status_as_error(false)` only transport-level failures (connect, IO, timeout,
+    // protocol) reach this path; HTTP statuses are handled via `ensure_success_status`.
+    FinanceError::Ollama(format!("{} transport error: {}", context, err))
 }
 
 #[cfg(test)]

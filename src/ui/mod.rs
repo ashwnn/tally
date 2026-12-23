@@ -611,16 +611,16 @@ impl FinanceApp {
 
     /// Drives the complete application UI for one egui frame.
     /// Exposed publicly so headless visual tests can render any screen directly.
-    pub fn render_ui(&mut self, ctx: &egui::Context) {
-        self.poll_background_jobs(ctx);
+    pub fn render_ui(&mut self, ui: &mut egui::Ui) {
+        self.poll_background_jobs(ui.ctx());
         goals_screen::poll_advisor_jobs(self);
         settings_screen::poll_settings_jobs(self);
         self.refresh_counts();
 
         // Keyboard shortcut: Ctrl+Z for Undo
         // Skipped while a text field has focus so Ctrl+Z there only undoes typing.
-        if !ctx.wants_keyboard_input()
-            && ctx
+        if !ui.egui_wants_keyboard_input()
+            && ui
                 .input(|i| i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Z))
         {
             match self.db.undo_last_category_edit() {
@@ -634,11 +634,11 @@ impl FinanceApp {
         }
 
         // Global drag-and-drop file capture (works on ANY screen!)
-        let dropped: Vec<PathBuf> = ctx.input(|i| {
+        let dropped: Vec<PathBuf> = ui.input(|i| {
             i.raw
                 .dropped_files
                 .iter()
-                .filter_map(|f| f.path.clone())
+                .map(|f| f.path().to_path_buf())
                 .collect()
         });
         if !dropped.is_empty() {
@@ -653,7 +653,7 @@ impl FinanceApp {
                 (prog.completed as f32 / prog.total as f32).clamp(0.0, 1.0)
             };
             let is_cancelling = prog.cancel_flag.load(Ordering::Relaxed);
-            let dark = ctx.style().visuals.dark_mode;
+            let dark = ui.global_style().visuals.dark_mode;
             let bar_fill = if dark {
                 Color32::from_rgb(24, 34, 52)
             } else {
@@ -662,7 +662,7 @@ impl FinanceApp {
             let accent = semantic_color(ACCENT_BLUE, dark);
             let subtle = subtle_text_color(dark);
 
-            egui::TopBottomPanel::top("bg_progress_bar")
+            egui::Panel::top("bg_progress_bar")
                 .frame(
                     egui::Frame::new()
                         .fill(bar_fill)
@@ -677,7 +677,7 @@ impl FinanceApp {
                             ),
                         )),
                 )
-                .show(ctx, |ui| {
+                .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(RichText::new(&prog.title).strong().color(accent));
@@ -713,21 +713,21 @@ impl FinanceApp {
                     });
                 });
 
-            ctx.request_repaint_after(Duration::from_millis(80));
+            ui.request_repaint_after(Duration::from_millis(80));
         }
 
         // Responsive left navigation sidebar
-        let window_width = ctx.content_rect().width();
+        let window_width = ui.content_rect().width();
         let sidebar_width: f32 = if window_width < 1024.0 { 168.0 } else { 196.0 };
         let nav_btn_width = (sidebar_width - 24.0_f32).max(120.0);
         let sidebar_subtle = subtle_text_color(self.dark_mode);
         let sidebar_accent = semantic_color(ACCENT_BLUE, self.dark_mode);
         let sidebar_local_col = semantic_color(INCOME_GREEN, self.dark_mode);
 
-        egui::SidePanel::left("nav_sidebar")
+        egui::Panel::left("nav_sidebar")
             .resizable(false)
-            .exact_width(sidebar_width)
-            .show(ctx, |ui| {
+            .exact_size(sidebar_width)
+            .show(ui, |ui| {
                 ui.add_space(10.0);
                 ui.label(
                     RichText::new("Tally")
@@ -806,7 +806,7 @@ impl FinanceApp {
 
         // Bottom toast status bar
         if let Some((msg, is_err)) = self.toast.clone() {
-            egui::TopBottomPanel::bottom("toast_bar").show(ctx, |ui| {
+            egui::Panel::bottom("toast_bar").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let col = semantic_color(
                         if is_err { SPEND_RED } else { INCOME_GREEN },
@@ -850,27 +850,30 @@ impl FinanceApp {
 
         // Main screen content with comfortable inner padding
         let central_frame =
-            egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(20, 16));
+            egui::Frame::central_panel(&ui.global_style()).inner_margin(egui::Margin::symmetric(20, 16));
         egui::CentralPanel::default()
             .frame(central_frame)
-            .show(ctx, |ui| match self.active_screen {
-                Screen::Import => import_screen::show(self, ui, ctx),
-                Screen::Transactions => transactions_screen::show(self, ui),
-                Screen::Review => review_screen::show(self, ui),
-                Screen::Spending => spending_screen::show(self, ui),
-                Screen::BurnAndCashFlow => burn_screen::show(self, ui),
-                Screen::Goals => goals_screen::show(self, ui),
-                Screen::Settings => settings_screen::show(self, ui),
+            .show(ui, |ui| {
+                let ctx = ui.ctx().clone();
+                match self.active_screen {
+                    Screen::Import => import_screen::show(self, ui, &ctx),
+                    Screen::Transactions => transactions_screen::show(self, ui),
+                    Screen::Review => review_screen::show(self, ui),
+                    Screen::Spending => spending_screen::show(self, ui),
+                    Screen::BurnAndCashFlow => burn_screen::show(self, ui),
+                    Screen::Goals => goals_screen::show(self, ui),
+                    Screen::Settings => settings_screen::show(self, ui),
+                }
             });
 
         // Global Upload Statements modal dialog
         if self.upload_dialog.open {
-            self.render_upload_dialog(ctx);
+            self.render_upload_dialog(ui.ctx());
         }
 
         // Full-viewport drag-and-drop hover overlay (works over ANY screen)
-        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            render_global_dnd_overlay(ctx);
+        if ui.input(|i| !i.raw.hovered_files.is_empty()) {
+            render_global_dnd_overlay(ui.ctx());
         }
     }
 
@@ -879,7 +882,7 @@ impl FinanceApp {
         let max_w = (screen_rect.width() - 48.0).clamp(320.0, 620.0);
         let max_h = (screen_rect.height() - 48.0).clamp(300.0, 560.0);
         let default_w = max_w.min(560.0);
-        let dark = ctx.style().visuals.dark_mode;
+        let dark = ctx.global_style().visuals.dark_mode;
         let subtle = subtle_text_color(dark);
         let warn_col = semantic_color(WARN_AMBER, dark);
 
@@ -894,7 +897,7 @@ impl FinanceApp {
         let mut add_more_paths: Vec<PathBuf> = Vec::new();
 
         // Translucent dark backdrop scrim so the modal stands out cleanly from background UI
-        egui::Area::new(egui::Id::new("upload_dialog_scrim"))
+        egui::Area::new(egui::Id::unique("upload_dialog_scrim"))
             .order(egui::Order::Middle)
             .fixed_pos(egui::Pos2::ZERO)
             .interactable(false)
@@ -1198,18 +1201,18 @@ impl FinanceApp {
 }
 
 impl eframe::App for FinanceApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.render_ui(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
     }
 
-    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+    fn on_exit(&mut self) {
         crate::categorize::local_runtime::shutdown_global_llama_manager();
     }
 }
 
 fn render_global_dnd_overlay(ctx: &egui::Context) {
     let screen_rect = ctx.content_rect();
-    egui::Area::new(egui::Id::new("global_dnd_overlay"))
+    egui::Area::new(egui::Id::unique("global_dnd_overlay"))
         .order(egui::Order::Foreground)
         .fixed_pos(screen_rect.min)
         .interactable(false)
@@ -1223,7 +1226,7 @@ fn render_global_dnd_overlay(ctx: &egui::Context) {
 
             let card_size = Vec2::new((screen_rect.width() - 64.0).clamp(280.0, 440.0), 148.0);
             let card_rect = egui::Rect::from_center_size(screen_rect.center(), card_size);
-            let dark = ctx.style().visuals.dark_mode;
+            let dark = ctx.global_style().visuals.dark_mode;
             let card_bg = if dark {
                 Color32::from_rgb(24, 31, 45)
             } else {
@@ -1393,7 +1396,7 @@ pub fn launch_desktop_app(
 }
 
 fn category_search(ui: &mut egui::Ui) -> String {
-    let id = ui.id().with("category_search");
+    let id = ui.scope_id().with("category_search");
     let mut query = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
@@ -1473,7 +1476,7 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| app.render_ui(ctx));
+            let _ = ctx.run_ui(raw, |ui| app.render_ui(ui));
         }
 
         // Test Upload Dialog + Drag Hover Overlay + Progress Bar simultaneously
@@ -1493,7 +1496,7 @@ mod tests {
             hovered_files: vec![egui::HoveredFile::default()],
             ..Default::default()
         };
-        let _ = ctx.run(raw_hover, |ctx| app.render_ui(ctx));
+        let _ = ctx.run_ui(raw_hover, |ui| app.render_ui(ui));
     }
 
     #[test]

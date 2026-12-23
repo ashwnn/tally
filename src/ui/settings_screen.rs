@@ -1690,8 +1690,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
-                app.render_ui(ctx);
+            let _ = ctx.run_ui(raw, |ui| {
+                app.render_ui(ui);
             });
         }
         assert!(app.settings_state.cached_micro_model_stats.is_some());

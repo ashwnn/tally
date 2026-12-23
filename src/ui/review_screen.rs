@@ -438,7 +438,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
 
     // Load persisted view state from egui temp memory
-    let state_id = egui::Id::new("review_screen_view_state");
+    let state_id = egui::Id::unique("review_screen_view_state");
     let mut view_state = ui
         .ctx()
         .data_mut(|d| d.get_temp::<ReviewViewState>(state_id))
@@ -1329,8 +1329,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run(raw, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            let _ = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     show(&mut app, ui);
                 });
             });

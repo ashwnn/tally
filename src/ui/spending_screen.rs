@@ -1513,7 +1513,7 @@ fn render_overview_tab(
                     // The table's content-sized column minimums can exceed narrow card
                     // widths; scroll horizontally like the app's other wide tables.
                     egui::ScrollArea::horizontal()
-                        .id_salt(ui.id().with("category_table_hscroll"))
+                        .id_salt(ui.scope_id().with("category_table_hscroll"))
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                     egui_extras::TableBuilder::new(ui)
@@ -2477,9 +2477,9 @@ fn subscriptions_table(
     // The 8-column grid is naturally wider than narrow viewport cards; scroll it
     // horizontally like the other wide tables in the app instead of overflowing.
     egui::ScrollArea::horizontal()
-        .id_salt(ui.id().with((salt, "hscroll")))
+        .id_salt(ui.scope_id().with((salt, "hscroll")))
         .show(ui, |ui| {
-            egui::Grid::new(ui.id().with(salt))
+            egui::Grid::new(ui.scope_id().with(salt))
                 .striped(true)
                 .num_columns(8)
                 .spacing([16.0, 5.0])
