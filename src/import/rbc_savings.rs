@@ -198,10 +198,10 @@ pub(crate) fn parse_rbc_deposit_statement(
 
     // Continuation pages can start their transaction date column near x = 16.
     let mut pages_rows: Vec<Vec<PdfRow>> = Vec::with_capacity(doc.page_count);
-    for page_idx in 0..doc.page_count {
+    for (page_idx, page_spans) in doc.pages.iter().enumerate() {
         let page_num = page_idx + 1;
         let rows = group_spans_into_rows(
-            &doc.pages[page_idx],
+            page_spans,
             page_num,
             3.0,
             Some(if page_idx == 0 { 35.0 } else { 12.0 }),

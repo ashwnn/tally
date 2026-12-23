@@ -36,7 +36,7 @@ jobs:
             if ($remoteTag) { throw "Tag $tag already exists without a release" }
             "exists=false" >> $env:GITHUB_OUTPUT
           }
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         if: steps.version.outputs.exists == 'false'
       - name: Test
         if: steps.version.outputs.exists == 'false'

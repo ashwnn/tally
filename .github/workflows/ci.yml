@@ -1,10 +1,5 @@
-# Standard push/PR quality gate.
-#
-# NOTE: This workflow is scaffolding added while GitHub Actions credits were
-# unavailable, so it has never executed on GitHub-hosted runners. Every command
-# in the rust and site jobs is verified locally in exactly this order (see
-# scripts/verify.ps1). When enabling it, expect possible runner-environment
-# adjustments rather than logic changes.
+# Standard push/PR quality gate. scripts/verify.ps1 runs the same commands
+# locally in the same order; run it before pushing.
 name: CI
 on:
   push:
@@ -20,7 +15,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+        # No toolchain input: dtolnay/rust-toolchain reads rust-toolchain.toml,
+        # keeping CI on the same pinned rustc/clippy as local development.
+      - uses: dtolnay/rust-toolchain@master
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2

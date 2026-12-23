@@ -1,0 +1,8 @@
+# Pin the Rust toolchain so local development and CI compile with identical
+# rustc/clippy versions. New stable releases often add clippy lints, and this
+# project treats warnings as errors — without a pin, CI can break on a new
+# Rust release with zero code changes. Bump the channel deliberately (this
+# file plus a verify.ps1 run) when upgrading.
+[toolchain]
+channel = "1.100"
+components = ["rustfmt", "clippy"]

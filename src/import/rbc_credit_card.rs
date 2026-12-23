@@ -84,10 +84,10 @@ impl StatementParser for RbcCreditCardParser {
         // Pass 1: Read uncropped rows (only dropping left-margin printer codes) to extract metadata,
         // summary balances (which may sit inside the right-hand panel), and right-panel x-bound.
         let mut uncropped_pages: Vec<Vec<PdfRow>> = Vec::with_capacity(doc.page_count);
-        for page_idx in 0..doc.page_count {
+        for (page_idx, page_spans) in doc.pages.iter().enumerate() {
             let page_num = page_idx + 1;
             uncropped_pages.push(group_spans_into_rows(
-                &doc.pages[page_idx],
+                page_spans,
                 page_num,
                 3.0,
                 Some(25.0),
@@ -114,10 +114,10 @@ impl StatementParser for RbcCreditCardParser {
         // Pass 2: Re-group rows with right-hand panel cropped out so rewards/payment-due/rates
         // never leak into transaction parsing.
         let mut cropped_pages: Vec<Vec<PdfRow>> = Vec::with_capacity(doc.page_count);
-        for page_idx in 0..doc.page_count {
+        for (page_idx, page_spans) in doc.pages.iter().enumerate() {
             let page_num = page_idx + 1;
             cropped_pages.push(group_spans_into_rows(
-                &doc.pages[page_idx],
+                page_spans,
                 page_num,
                 3.0,
                 Some(25.0),
