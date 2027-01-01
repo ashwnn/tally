@@ -7,7 +7,7 @@ pub mod rules;
 
 use crate::config::{AiBackendMode, AppConfig};
 use crate::db::{Database, NewTransaction, TransactionFilter};
-use crate::error::Result;
+use crate::error::{FinanceError, Result};
 use crate::models::{
     format_cents, AccountType, CategorySource, LlmLearningExample, Merchant, Transaction,
     TransactionView,
@@ -152,7 +152,15 @@ fn resolve_llm_backend(config: &AppConfig, use_llm: bool) -> Result<Option<Activ
             // Validate loopback security policy upfront; security violations must propagate.
             let client = OllamaClient::new(config)?;
             match client.health_check() {
-                Ok(_) => Ok(Some(ActiveLlmBackend::Ollama(client))),
+                Ok(models) if ollama_model_is_installed(&models, client.model()) => {
+                    Ok(Some(ActiveLlmBackend::Ollama(client)))
+                }
+                Ok(models) => Err(FinanceError::Ollama(format!(
+                    "Configured Ollama chat model '{}' is not installed. Installed models: {}. Choose an installed model in Settings > Local AI or run `ollama pull {}`.",
+                    client.model(),
+                    if models.is_empty() { "none".into() } else { models.join(", ") },
+                    client.model()
+                ))),
                 Err(err) => {
                     log::info!(
                         "Local Ollama unreachable ({}); falling back to in-app micro-model",
@@ -174,7 +182,17 @@ fn resolve_llm_backend(config: &AppConfig, use_llm: bool) -> Result<Option<Activ
 
             // 2. Otherwise try local Ollama.
             match ollama_client.health_check() {
-                Ok(_) => Ok(Some(ActiveLlmBackend::Ollama(ollama_client))),
+                Ok(models) if ollama_model_is_installed(&models, ollama_client.model()) => {
+                    Ok(Some(ActiveLlmBackend::Ollama(ollama_client)))
+                }
+                Ok(models) => {
+                    log::info!(
+                        "Configured Ollama chat model '{}' is not installed (available: {}); falling back to in-app micro-model",
+                        ollama_client.model(),
+                        if models.is_empty() { "none".into() } else { models.join(", ") }
+                    );
+                    Ok(None)
+                }
                 Err(err) => {
                     log::info!(
                         "Local Ollama unreachable ({}); falling back to in-app micro-model",
@@ -184,6 +202,31 @@ fn resolve_llm_backend(config: &AppConfig, use_llm: bool) -> Result<Option<Activ
                 }
             }
         }
+    }
+}
+
+fn ollama_model_is_installed(models: &[String], configured: &str) -> bool {
+    models
+        .iter()
+        .any(|model| model.eq_ignore_ascii_case(configured.trim()))
+}
+
+#[cfg(test)]
+mod ollama_backend_tests {
+    use super::ollama_model_is_installed;
+
+    #[test]
+    fn configured_ollama_model_must_match_an_installed_tag() {
+        let installed = vec![
+            "gemma3:1b".to_string(),
+            "nomic-embed-text:latest".to_string(),
+        ];
+        assert!(ollama_model_is_installed(&installed, "gemma3:1b"));
+        assert!(ollama_model_is_installed(&installed, " GEMMA3:1B "));
+        assert!(!ollama_model_is_installed(
+            &installed,
+            "qwen2.5:7b-instruct"
+        ));
     }
 }
 
@@ -1661,6 +1704,39 @@ mod tests {
         })
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn explicit_reclassification_includes_categorized_non_user_transactions() {
+        let db = Database::open_in_memory().unwrap();
+        let account = db
+            .upsert_account("RBC", AccountType::CreditCard, "1234", None, "CAD")
+            .unwrap();
+        let category = db
+            .find_category_by_path("Transfers > Account Transfer")
+            .unwrap()
+            .unwrap();
+        let txn_id = insert_test_txn(
+            &db,
+            account.id,
+            NaiveDate::from_ymd_opt(2026, 12, 23).unwrap(),
+            -61264,
+            "FOREIGN CURRENCY TRANSACTION",
+            "Foreign Currency Transaction",
+            CategorySource::Llm,
+            Some(category.id),
+            "fp-explicit-review-reclassification",
+        );
+        let views = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
+
+        assert!(collect_target_transactions(&db, &views, None)
+            .unwrap()
+            .is_empty());
+        let targeted = collect_target_transactions(&db, &views, Some(&[txn_id])).unwrap();
+        assert_eq!(targeted.len(), 1);
+        assert_eq!(targeted[0].id, txn_id);
     }
 
     #[test]

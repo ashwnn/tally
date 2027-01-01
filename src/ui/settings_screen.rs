@@ -194,13 +194,39 @@ pub fn poll_settings_jobs(app: &mut FinanceApp) {
             app.set_toast(format!("Backup verify failed: {}", e), true)
         }
         SettingsJobResult::Ollama(Ok(models)) => {
-            let msg = if models.is_empty() {
-                "Connected to Ollama (no models installed yet)".to_string()
-            } else {
-                format!("Connected! Installed models: {}", models.join(", "))
-            };
+            let chat_ready = models
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(app.config.ollama_model.trim()));
+            let embed_ready = models
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(app.config.ollama_embed_model.trim()));
+            let msg =
+                if !chat_ready {
+                    format!(
+                    "Ollama is running, but chat model '{}' is not installed. Installed models: {}",
+                    app.config.ollama_model,
+                    if models.is_empty() { "none".into() } else { models.join(", ") }
+                )
+                } else if embed_ready {
+                    format!(
+                        "Connected! Chat and embedding models are installed: {}",
+                        models.join(", ")
+                    )
+                } else {
+                    format!(
+                        "Chat model '{}' is ready. Embedding model '{}' is not installed.",
+                        app.config.ollama_model, app.config.ollama_embed_model
+                    )
+                };
             app.settings_state.ollama_status = Some(msg);
-            app.set_toast("Ollama connection succeeded", false);
+            app.set_toast(
+                if chat_ready {
+                    "Ollama chat model is ready"
+                } else {
+                    "Ollama chat model is missing"
+                },
+                !chat_ready,
+            );
         }
         SettingsJobResult::Ollama(Err(e)) => {
             app.settings_state.ollama_status = Some(format!("Offline / Error: {}", e));
@@ -449,6 +475,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                         .changed()
                                     {
                                         invalidate_llama_cache = true;
+                                        save_ai_config_clicked = true;
                                     }
                                 }
                             });

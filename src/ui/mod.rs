@@ -378,6 +378,25 @@ impl FinanceApp {
 
     /// Launches a non-blocking background thread to categorize all uncategorized transactions.
     pub fn start_background_categorize(&mut self, ctx: &egui::Context, use_llm: bool) {
+        self.start_background_categorize_targets(ctx, use_llm, None);
+    }
+
+    /// Launches the categorization cascade for a specified set of non-user transactions.
+    pub fn start_background_categorize_for_ids(
+        &mut self,
+        ctx: &egui::Context,
+        use_llm: bool,
+        txn_ids: Vec<i64>,
+    ) {
+        self.start_background_categorize_targets(ctx, use_llm, Some(txn_ids));
+    }
+
+    fn start_background_categorize_targets(
+        &mut self,
+        ctx: &egui::Context,
+        use_llm: bool,
+        txn_ids: Option<Vec<i64>>,
+    ) {
         if self.is_background_busy() {
             self.set_toast(
                 "A background task is already running. Please wait or cancel it first.",
@@ -422,7 +441,7 @@ impl FinanceApp {
                 let res = run_categorization_cascade_with_progress(
                     &bg_db,
                     &bg_config,
-                    None,
+                    txn_ids.as_deref(),
                     use_llm,
                     |p| {
                         let _ = tx.send(BackgroundMsg::Progress {

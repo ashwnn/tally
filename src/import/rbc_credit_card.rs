@@ -658,6 +658,8 @@ fn is_card_summary_or_footer(lower: &str) -> bool {
         || lower.contains("interest rate summary")
         || lower.contains("time to pay")
         || lower.contains("please detach")
+        || lower.contains("dividing the converted canadian dollar")
+        || lower.contains("original benchmark rate")
 }
 
 #[cfg(test)]
@@ -709,6 +711,8 @@ mod tests {
             (368.0, 504.0, "$42.00"),
             (150.0, 490.0, "TORONTO ON"),
             (150.0, 476.0, "74512344005009876543210"),
+            // Currency conversion disclosure printed after the transaction table.
+            (42.0, 458.0, "Dividing the Converted Canadian Dollar (CAD) Amount, Rounded to the Nearest Cent, by the Transaction Currency Amount."),
         ]])
     }
 
@@ -763,6 +767,9 @@ mod tests {
         assert_eq!(t2.amount_cents, -4_200);
         assert_eq!(t2.raw_description, "STARBUCKS COFFEE #4012 TORONTO ON");
         assert_eq!(t2.reference.as_deref(), Some("74512344005009876543210"));
+        assert!(!t2
+            .raw_description
+            .contains("Dividing the Converted Canadian Dollar"));
     }
 
     #[test]

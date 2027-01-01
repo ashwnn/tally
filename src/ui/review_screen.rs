@@ -189,25 +189,49 @@ pub fn is_unidentified_group(merchant_id: Option<i64>, label: &str) -> bool {
     false
 }
 
+fn is_rbc_currency_disclosure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("dividing the converted canadian dollar")
+        || lower.contains("original benchmark rate")
+}
+
+fn review_description_label<'a>(clean: &'a str, raw: &'a str) -> &'a str {
+    if is_rbc_currency_disclosure(clean) || is_rbc_currency_disclosure(raw) {
+        "Foreign Currency Transaction"
+    } else if !clean.trim().is_empty() {
+        clean.trim()
+    } else {
+        raw.trim()
+    }
+}
+
+fn review_merchant_label<'a>(
+    merchant_name: Option<&'a str>,
+    clean: &'a str,
+    raw: &'a str,
+) -> &'a str {
+    if merchant_name.is_some_and(is_rbc_currency_disclosure)
+        || is_rbc_currency_disclosure(clean)
+        || is_rbc_currency_disclosure(raw)
+    {
+        "Foreign Currency Transaction"
+    } else if let Some(name) = merchant_name.map(str::trim).filter(|s| !s.is_empty()) {
+        name
+    } else {
+        review_description_label(clean, raw)
+    }
+}
+
 /// Groups review-queue transactions by merchant label and computes summary metrics for each group.
 pub fn group_review_transactions(review_txns: Vec<TransactionView>) -> Vec<ReviewGroup> {
     let mut grouped: BTreeMap<String, Vec<TransactionView>> = BTreeMap::new();
     for tv in review_txns {
-        let key = tv
-            .merchant_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(ToOwned::to_owned)
-            .or_else(|| {
-                let clean = tv.txn.clean_description.trim();
-                if !clean.is_empty() {
-                    Some(clean.to_owned())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or_else(|| tv.txn.raw_description.trim().to_owned());
+        let key = review_merchant_label(
+            tv.merchant_name.as_deref(),
+            &tv.txn.clean_description,
+            &tv.txn.raw_description,
+        )
+        .to_owned();
         grouped.entry(key).or_default().push(tv);
     }
 
@@ -381,6 +405,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         .unwrap_or_default();
 
     let total_review_txns = review_txns.len();
+    let review_txn_ids = review_txns.iter().map(|view| view.txn.id).collect();
     let all_groups = group_review_transactions(review_txns);
     let total_group_count = all_groups.len();
     let identified_group_count = all_groups.iter().filter(|g| !g.is_unidentified).count();
@@ -502,7 +527,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         .data_mut(|d| d.insert_temp(state_id, view_state.clone()));
 
     if trigger_reclassify {
-        app.start_background_categorize(ui.ctx(), app.use_ollama_on_import);
+        app.start_background_categorize_for_ids(ui.ctx(), app.use_ollama_on_import, review_txn_ids);
     }
 
     let mut visible_groups = filter_review_groups(
@@ -634,7 +659,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                         ui.set_max_width(desc_w);
                                         ui.add(
                                             egui::Label::new(
-                                                RichText::new(&t.raw_description).size(11.5),
+                                                RichText::new(review_description_label(
+                                                    &t.clean_description,
+                                                    &t.raw_description,
+                                                ))
+                                                .size(11.5),
                                             )
                                             .truncate(),
                                         )
@@ -1220,6 +1249,34 @@ mod tests {
         let by_raw = filter_review_groups(groups, "849201", false, ReviewReasonFilter::All);
         assert_eq!(by_raw.len(), 1);
         assert_eq!(by_raw[0].merchant_label, "POS Purchase");
+    }
+
+    #[test]
+    fn currency_conversion_disclosures_use_a_short_review_label() {
+        let disclosure = "Dividing the Converted Canadian Dollar (CAD) Amount, Rounded to the Nearest Cent, by the Transaction Currency Amount.";
+        let groups = group_review_transactions(vec![make_txn_view(
+            42,
+            "2026-12-23",
+            None,
+            Some(disclosure),
+            disclosure,
+            disclosure,
+            -61264,
+            None,
+            CategorySource::Uncategorized,
+            None,
+        )]);
+
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].merchant_label, "Foreign Currency Transaction");
+        assert_eq!(
+            review_description_label(disclosure, disclosure),
+            "Foreign Currency Transaction"
+        );
+        assert_eq!(
+            review_merchant_label(Some(disclosure), disclosure, disclosure),
+            "Foreign Currency Transaction"
+        );
     }
 
     #[test]
