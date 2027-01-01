@@ -3,6 +3,94 @@ use crate::models::{CategoryKind, RuleMatchType};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 
+pub(super) const EXPANDED_CATEGORY_DEFAULTS: &str = r#"
+    WITH parents(name, kind) AS (
+        VALUES ('Education', 'essential'), ('Pets', 'essential'), ('Gifts & Giving', 'discretionary')
+    )
+    INSERT INTO categories (parent_id, name, kind)
+    SELECT NULL, p.name, p.kind FROM parents p
+    WHERE EXISTS (SELECT 1 FROM categories)
+      AND NOT EXISTS (
+        SELECT 1 FROM categories c WHERE c.parent_id IS NULL AND c.name = p.name COLLATE NOCASE
+      );
+
+    WITH children(parent_name, name, kind) AS (
+        VALUES
+            ('Education', 'Tuition & Courses', 'essential'),
+            ('Education', 'Books & Supplies', 'essential'),
+            ('Pets', 'Pet Food & Supplies', 'essential'),
+            ('Pets', 'Vet & Grooming', 'essential'),
+            ('Gifts & Giving', 'Gifts', 'discretionary'),
+            ('Gifts & Giving', 'Charity & Donations', 'discretionary'),
+            ('Food', 'Bars & Nightlife', 'discretionary'),
+            ('Shopping', 'Home & Furniture', 'discretionary'),
+            ('Shopping', 'Software & AI Tools', 'discretionary'),
+            ('Shopping', 'Hair & Grooming', 'discretionary'),
+            ('Health', 'Dental & Vision', 'essential'),
+            ('Health', 'Mental Health & Therapy', 'essential'),
+            ('Entertainment', 'Gaming & Hobbies', 'discretionary'),
+            ('Entertainment', 'Streaming & Media', 'discretionary'),
+            ('Transportation', 'Parking & Tolls', 'essential'),
+            ('Financial', 'Debt & Loan Payments', 'essential'),
+            ('Travel', 'Vacation & Activities', 'discretionary'),
+            ('Income', 'Freelance & Side Income', 'income'),
+            ('Income', 'Government Benefits & Rebates', 'income'),
+            ('Savings', 'Emergency Fund', 'savings'),
+            ('Savings', 'Retirement (RRSP / 401k)', 'savings'),
+            ('Savings', 'Tax-Free (TFSA)', 'savings')
+    )
+    INSERT INTO categories (parent_id, name, kind)
+    SELECT p.id, n.name, n.kind
+    FROM children n
+    JOIN categories p ON p.id = (
+        SELECT MIN(id) FROM categories WHERE parent_id IS NULL AND name = n.parent_name COLLATE NOCASE
+    )
+    WHERE NOT EXISTS (
+        SELECT 1 FROM categories c WHERE c.parent_id = p.id AND c.name = n.name COLLATE NOCASE
+    );
+
+    WITH expanded(pattern, parent_name, child_name, priority) AS (
+        VALUES
+            ('(?i)\b(?:TUITION|UDEMY|COURSERA|UNIVERSITY)\b', 'Education', 'Tuition & Courses', 40),
+            ('(?i)\b(?:CAMPUS BOOKSTORE|UNIVERSITY BOOKSTORE|TEXTBOOK RENTAL|CHEGG)\b', 'Education', 'Books & Supplies', 43),
+            ('(?i)\b(?:PETSMART|PET ?VALU(?:E)?|PETLAND|CHEWY\.COM)\b', 'Pets', 'Pet Food & Supplies', 40),
+            ('(?i)\b(?:VETERINARY|VET CLINIC|ANIMAL HOSPITAL|PET GROOMING)\b', 'Pets', 'Vet & Grooming', 41),
+            ('(?i)\b(?:HALLMARK|GIFT BASKET|FLOWER DELIVERY)\b', 'Gifts & Giving', 'Gifts', 40),
+            ('(?i)\b(?:CANADAHELPS|CHARITY DONATION|CHARITABLE DONATION|UNITED WAY)\b', 'Gifts & Giving', 'Charity & Donations', 42),
+            ('(?i)\b(?:PUB|BREWERY|NIGHTCLUB|COCKTAIL LOUNGE)\b', 'Food', 'Bars & Nightlife', 39),
+            ('(?i)\b(?:IKEA|HOMEGOODS|WAYFAIR|HOME DEPOT FURNITURE|STRUCTUBE)\b', 'Shopping', 'Home & Furniture', 41),
+            ('(?i)\b(?:OPENAI|ANTHROPIC|CLAUDE(?:\.AI)?|GITHUB|CURSOR(?:\.SH|\.COM| AI)|VERCEL|CLOUDFLARE|DIGITALOCEAN|AWS|AMAZON WEB SERVICES)\b', 'Shopping', 'Software & AI Tools', 42),
+            ('(?i)\b(?:BARBER(?:SHOP)?|HAIR SALON|SALON|GREAT CLIPS)\b', 'Shopping', 'Hair & Grooming', 40),
+            ('(?i)\b(?:DENTIST|OPTOMETRIST|DENTAL (?:CARE|CENTRE|CENTER|GROUP|OFFICE)|LENSCRAFTERS|SPECSAVERS)\b', 'Health', 'Dental & Vision', 41),
+            ('(?i)\b(?:PSYCHOTHERAPY|PSYCHOLOGY CLINIC|MENTAL HEALTH|BETTERHELP|TALKSPACE)\b', 'Health', 'Mental Health & Therapy', 41),
+            ('(?i)\b(?:STEAM|PLAYSTATION|XBOX|NINTENDO|GOG\.COM)\b', 'Entertainment', 'Gaming & Hobbies', 41),
+            ('(?i)\b(?:(?:CRUNCHYROLL|HULU|PARAMOUNT PLUS|PEACOCK TV|MUBI)\b|PARAMOUNT\+(?:[^\w]|$))', 'Entertainment', 'Streaming & Media', 40),
+            ('(?i)\b(?:IMPARK PARKING|EASYPARK|INDIGO PARK|407 ETR|PAYBYPHONE|PARKMOBILE|E-ZPASS)\b', 'Transportation', 'Parking & Tolls', 41),
+            ('(?i)\b(?:AUTO LOAN|STUDENT LOAN|PERSONAL LOAN|LOAN REPAYMENT)\b', 'Financial', 'Debt & Loan Payments', 41),
+            ('(?i)\b(?:GETYOURGUIDE|VIATOR|VACATION PACKAGE|GUIDED TOUR)\b', 'Travel', 'Vacation & Activities', 40),
+            ('(?i)\b(?:UPWORK PAYOUT|FIVERR PAYOUT|FREELANCE (?:INCOME|PAYOUT)|GIG PAYOUT)\b', 'Income', 'Freelance & Side Income', 41),
+            ('(?i)\b(?:CRA (?:BENEFIT|CHILD BENEFIT)|CANADA CHILD BENEFIT|GST/HST REBATE|CARBON REBATE|CLIMATE ACTION INCENTIVE)\b', 'Income', 'Government Benefits & Rebates', 42),
+            ('(?i)\bEMERGENCY FUND\b', 'Savings', 'Emergency Fund', 41),
+            ('(?i)\b(?:RRSP|401K) (?:CONTRIB(?:UTION)?|DEPOSIT)\b', 'Savings', 'Retirement (RRSP / 401k)', 42),
+            ('(?i)\b(?:TFSA DEPOSIT|TAX-FREE SAVINGS CONTRIBUTION)\b', 'Savings', 'Tax-Free (TFSA)', 42)
+    )
+    INSERT INTO rules (pattern, match_type, category_id, priority, created_from, enabled)
+    SELECT e.pattern, 'regex', c.id, e.priority, 'builtin', 1
+    FROM expanded e
+    JOIN categories p ON p.id = (
+        SELECT MIN(id) FROM categories WHERE parent_id IS NULL AND name = e.parent_name COLLATE NOCASE
+    )
+    JOIN categories c ON c.id = (
+        SELECT MIN(id) FROM categories WHERE parent_id = p.id AND name = e.child_name COLLATE NOCASE
+    )
+    WHERE NOT EXISTS (
+        SELECT 1 FROM rules r WHERE r.pattern = e.pattern COLLATE NOCASE AND r.match_type = 'regex'
+    )
+    AND NOT EXISTS (
+        SELECT 1 FROM app_settings WHERE key = 'deleted_builtin_rule:regex:' || lower(e.pattern)
+    );
+"#;
+
 /// Seed the default two-level category tree and built-in deterministic rules on first launch.
 pub fn seed_defaults(conn: &Connection) -> Result<()> {
     let existing_cats: i64 = conn.query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))?;
@@ -553,6 +641,7 @@ pub fn seed_defaults(conn: &Connection) -> Result<()> {
         }
     }
 
+    conn.execute_batch(EXPANDED_CATEGORY_DEFAULTS)?;
     Ok(())
 }
 
@@ -1823,7 +1912,7 @@ mod tests {
     use std::collections::HashSet;
 
     #[test]
-    fn all_34_leaf_categories_are_covered_and_legacy_traps_migrated() {
+    fn all_default_leaf_categories_are_covered_and_legacy_traps_migrated() {
         let db = Database::open_in_memory().unwrap();
         let cats = db.list_categories().unwrap();
         let parent_ids: HashSet<i64> = cats.iter().filter_map(|c| c.parent_id).collect();
@@ -1832,7 +1921,7 @@ mod tests {
             .filter(|c| !parent_ids.contains(&c.id))
             .map(|c| c.id)
             .collect();
-        assert_eq!(leaf_ids.len(), 34);
+        assert_eq!(leaf_ids.len(), 56);
 
         let rules = db.list_rules().unwrap();
         let covered_cats: HashSet<i64> = rules.iter().map(|r| r.category_id).collect();

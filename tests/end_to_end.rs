@@ -200,3 +200,40 @@ fn labelled_categorization_benchmark_passes_deterministic_accuracy_threshold() {
         report.total
     );
 }
+
+#[test]
+fn expanded_default_rules_categorize_specific_merchants_without_substring_collisions() {
+    let db = Database::open_in_memory().unwrap();
+    let samples = [
+        ("OPENAI *CHATGPT", -2000, "Shopping > Software & AI Tools"),
+        ("PET VALU #22", -5200, "Pets > Pet Food & Supplies"),
+        ("SPRUCE VET CLINIC", -9500, "Pets > Vet & Grooming"),
+        ("STEAM PURCHASE", -3900, "Entertainment > Gaming & Hobbies"),
+        ("PARAMOUNT+", -1199, "Entertainment > Streaming & Media"),
+        (
+            "CRA CHILD BENEFIT",
+            15000,
+            "Income > Government Benefits & Rebates",
+        ),
+        (
+            "STEAMWORKS BREWING CO BURNABY",
+            -3400,
+            "Entertainment > Alcohol & Cannabis",
+        ),
+        (
+            "CRA PERSONAL INCOME TAX",
+            -120000,
+            "Financial > Taxes & Gov",
+        ),
+    ]
+    .map(
+        |(raw_description, amount_cents, expected_category)| LabelledSample {
+            raw_description: raw_description.into(),
+            amount_cents,
+            merchant_city: None,
+            expected_category: expected_category.into(),
+        },
+    );
+    let report = evaluate_labelled_set(&db, &AppConfig::default(), &samples, false).unwrap();
+    assert_eq!(report.correct, samples.len(), "{:?}", report.per_category);
+}

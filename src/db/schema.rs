@@ -586,6 +586,7 @@ pub fn migrations() -> Migrations<'static> {
         );
         "#,
         ),
+        M::up(super::seed::EXPANDED_CATEGORY_DEFAULTS),
     ])
 }
 
@@ -594,6 +595,65 @@ mod tests {
     use super::*;
     use crate::db::seed::seed_defaults;
     use rusqlite::Connection;
+
+    #[test]
+    fn category_expansion_backfills_existing_ledgers_idempotently() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let migrations = migrations();
+        migrations.to_version(&mut conn, 4).unwrap();
+        conn.execute_batch(
+            "INSERT INTO categories (id, name, kind)
+             VALUES (1, 'Shopping', 'discretionary'), (2, 'Pets', 'discretionary');",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO rules (pattern, match_type, category_id, priority, created_from, enabled)
+             VALUES (?1, 'regex', 1, 120, 'user', 0)",
+            [r"(?i)\bEMERGENCY FUND\b"],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO categories (id, name, kind) VALUES (3, 'Savings', 'savings')",
+            [],
+        )
+        .unwrap();
+
+        migrations.to_latest(&mut conn).unwrap();
+        conn.execute_batch(super::super::seed::EXPANDED_CATEGORY_DEFAULTS)
+            .unwrap();
+
+        let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(
+            count("SELECT COUNT(*) FROM categories WHERE parent_id IS NULL AND name = 'Pets' AND kind = 'discretionary'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM categories WHERE parent_id = 2 AND name = 'Pet Food & Supplies' AND kind = 'essential'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM rules r JOIN categories c ON c.id = r.category_id WHERE c.name = 'Software & AI Tools' AND r.created_from = 'builtin' AND r.enabled = 1"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM rules WHERE pattern LIKE '%EMERGENCY FUND%'"),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM rules WHERE pattern LIKE '%EMERGENCY FUND%' AND category_id = 1 AND priority = 120 AND created_from = 'user' AND enabled = 0"),
+            1
+        );
+    }
+
+    #[test]
+    fn category_expansion_leaves_empty_schema_ready_for_first_launch_seeding() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrations().to_latest(&mut conn).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM categories", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
 
     #[test]
     fn transfer_rule_migration_backfills_missing_rules_without_replacing_user_rules() {
