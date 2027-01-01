@@ -1,3 +1,4 @@
+mod accounts;
 pub mod burn_screen;
 pub mod goals_screen;
 pub mod import_screen;
@@ -123,6 +124,7 @@ pub struct FinanceApp {
     pub upload_dialog: UploadDialogState,
     pub bg_progress: Option<BackgroundJobProgress>,
     pub last_batch_cascade: Option<CascadeStats>,
+    last_import_receipt: Option<String>,
     pub pending_statement_delete: Option<i64>,
     bg_rx: Option<Receiver<BackgroundMsg>>,
     bg_cancellable: bool,
@@ -170,6 +172,7 @@ impl FinanceApp {
             upload_dialog: UploadDialogState::default(),
             bg_progress: None,
             last_batch_cascade: None,
+            last_import_receipt: None,
             pending_statement_delete: None,
             bg_rx: None,
             bg_cancellable: true,
@@ -566,6 +569,7 @@ impl FinanceApp {
                     }
 
                     let toast_msg = format_batch_summary_toast(&summary);
+                    self.last_import_receipt = Some(toast_msg.clone());
                     let is_err = summary.error_files > 0 && summary.imported_files == 0;
                     self.set_toast(toast_msg, is_err);
                     self.mark_dirty();
@@ -619,6 +623,14 @@ impl FinanceApp {
     /// Drives the complete application UI for one egui frame.
     /// Exposed publicly so headless visual tests can render any screen directly.
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
+        let duration = if self.config.reduce_motion {
+            0.001
+        } else {
+            0.16
+        };
+        if ui.ctx().global_style().animation_time != duration {
+            ui.ctx().global_style_mut(|s| s.animation_time = duration);
+        }
         self.poll_background_jobs(ui.ctx());
         goals_screen::poll_advisor_jobs(self);
         settings_screen::poll_settings_jobs(self);
@@ -803,6 +815,18 @@ impl FinanceApp {
         if ui.input(|i| !i.raw.hovered_files.is_empty()) {
             render_global_dnd_overlay(ui.ctx());
         }
+        // Cover menus, table rows and custom controls as well as standard buttons.
+        let ctx = ui.ctx();
+        if ctx.output(|o| o.cursor_icon == egui::CursorIcon::Default) {
+            let hovered = ctx.interaction_snapshot(|s| s.hovered.clone());
+            if hovered.iter().any(|&id| {
+                ctx.read_response(id).is_some_and(|r| {
+                    r.enabled() && r.sense.senses_click() && !r.sense.senses_drag()
+                })
+            }) {
+                ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
     }
 
     fn render_upload_dialog(&mut self, ctx: &egui::Context) {
@@ -834,7 +858,7 @@ impl FinanceApp {
                     .rect_filled(screen_rect, 0.0, Color32::from_black_alpha(115));
             });
 
-        egui::Window::new("Upload Statements")
+        egui::Window::new("Import statements")
             .open(&mut keep_open)
             .collapsible(false)
             .resizable(false)
@@ -1005,14 +1029,15 @@ impl FinanceApp {
 
                 ui.separator();
 
-                // Import Options
+                ui.label("Tally detects each account and categorizes purchases on this device. Duplicate files are skipped.");
+                ui.collapsing("Advanced import options",|ui|{
                 ui.checkbox(
                     &mut self.upload_dialog.use_llm,
                     "Use optional local model alongside built-in categorization",
                 );
 
                 ui.horizontal_wrapped(|ui| {
-                    ui.label("Parser:");
+                    ui.label("File format:");
                     let parser_lbl = self
                         .upload_dialog
                         .forced_parser
@@ -1035,6 +1060,11 @@ impl FinanceApp {
                             }
                         });
 
+                    if total_count>1{
+                        self.upload_dialog.forced_account_id=None;
+                        ui.label("Each file will use its own account.");
+                        return;
+                    }
                     ui.label("Account:");
                     let acc_lbl = self
                         .upload_dialog
@@ -1060,6 +1090,13 @@ impl FinanceApp {
                         });
                 });
 
+                });
+                if self.upload_dialog.forced_account_id.is_some() && total_count>1{
+                    self.upload_dialog.forced_account_id=None;
+                }
+                if self.upload_dialog.forced_account_id.is_some() || self.upload_dialog.forced_parser.is_some(){
+                    ui.colored_label(warn_col,"Manual import settings are active. Check Advanced import options before importing.");
+                }
                 if busy {
                     ui.label(
                         RichText::new(
@@ -1249,11 +1286,11 @@ fn format_batch_summary_toast(summary: &BatchImportSummary) -> String {
         "Import complete"
     };
     let mut parts = vec![format!(
-        "{}/{} file(s) imported",
+        "{} of {} files imported",
         summary.imported_files, summary.total_files
     )];
     if summary.total_inserted_txns > 0 {
-        parts.push(format!("{} new txns", summary.total_inserted_txns));
+        parts.push(format!("{} new transactions", summary.total_inserted_txns));
     }
     if summary.linked_transfers > 0 {
         parts.push(format!("{} transfers linked", summary.linked_transfers));
@@ -1366,6 +1403,47 @@ mod tests {
             app.upload_dialog.rejected_files,
             vec!["notes.txt".to_string()]
         );
+    }
+
+    #[test]
+    fn navigation_has_pointer_feedback_even_with_reduced_motion() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(&tmp);
+        app.config.reduce_motion = true;
+        let ctx = egui::Context::default();
+        apply_theme(&ctx, true);
+        let render = |app: &mut FinanceApp, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+        };
+        let mut first = render(&mut app, vec![]);
+        first.textures_delta.clear();
+        let pos = first
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Spending" => {
+                    Some(t.pos + t.galley.size() * 0.5)
+                }
+                _ => None,
+            })
+            .expect("Spending sidebar button");
+        let mut hovered = render(&mut app, vec![egui::Event::PointerMoved(pos)]);
+        hovered.textures_delta.clear();
+        assert_eq!(
+            hovered.platform_output.cursor_icon,
+            egui::CursorIcon::PointingHand
+        );
+        assert!(ctx.global_style().animation_time <= 0.001);
     }
 
     #[test]

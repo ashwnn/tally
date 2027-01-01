@@ -64,6 +64,8 @@ pub enum TrendChartMode {
     #[default]
     NeedsVsWants,
     TopCategories,
+    Weekday,
+    Pace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -308,9 +310,11 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
     let earliest_date: NaiveDate = app
         .db
         .conn()
-        .query_row("SELECT MIN(txn_date) FROM transactions", [], |r| {
-            r.get::<_, Option<String>>(0)
-        })
+        .query_row(
+            "SELECT MIN(txn_date) FROM transactions WHERE (?1 IS NULL OR account_id=?1)",
+            [app.spending_state.account_filter],
+            |r| r.get::<_, Option<String>>(0),
+        )
         .ok()
         .flatten()
         .and_then(|s| NaiveDate::parse_from_str(&s, "%Y-%m-%d").ok())
@@ -510,13 +514,27 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             SpendingWindowPreset::YearToDate,
             SpendingWindowPreset::AllTime,
         ] {
-            ui.selectable_value(&mut state.preset, p, p.label());
+            ui.selectable_value(&mut state.preset, p, p.label())
+                .on_hover_text(match p {
+                    SpendingWindowPreset::YearToDate => "January through the selected month".into(),
+                    SpendingWindowPreset::AllTime => {
+                        "All history through the selected month".into()
+                    }
+                    SpendingWindowPreset::OneMonth => "Selected month".into(),
+                    _ => format!(
+                        "{} months ending in the selected month",
+                        p.label().trim_end_matches('M')
+                    ),
+                });
         }
         ui.add_space(14.);
         let label = accounts
             .iter()
             .find(|a| Some(a.id) == state.account_filter)
-            .map_or("All accounts", |a| a.nickname.as_str());
+            .map_or_else(
+                || "All accounts".into(),
+                |a| super::accounts::name(a, &accounts),
+            );
         egui::ComboBox::from_id_salt("spending_acc_filter")
             .width(144.)
             .truncate()
@@ -524,7 +542,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut state.account_filter, None, "All accounts");
                 for a in &accounts {
-                    ui.selectable_value(&mut state.account_filter, Some(a.id), &a.nickname);
+                    ui.selectable_value(
+                        &mut state.account_filter,
+                        Some(a.id),
+                        super::accounts::name(a, &accounts),
+                    );
                 }
             });
         let filters = match state.kind_filter {
@@ -582,6 +604,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let mut drill_transaction: Option<i64> = None;
     let mut uncategorized = false;
     let mut go_review = false;
+    let mut go_cash_flow = false;
+    let mut budget_category = None;
     let mut go_subscriptions_tab = false;
     let mut clear_filters = false;
     let mut go_import = false;
@@ -643,6 +667,36 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 }
                 SpendingSubTab::Overview => {
                     super::overview::summary(ui, analysis, earliest_date, cache.previous_start);
+                    ui.horizontal_wrapped(|ui| {
+                        if app.cached_review_count > 0 {
+                            ui.label("Some entries still need a category or purchase reason.");
+                            go_review = ui
+                                .link(format!("Review {} entries", app.cached_review_count))
+                                .clicked();
+                        } else if let Some(c) = analysis.breakdown.categories.iter().find(|c| {
+                            c.kind == CategoryKind::Discretionary
+                                && c.spend_cents > 0
+                                && c.category_id.is_some_and(|id| {
+                                    cache
+                                        .budgetable_categories
+                                        .iter()
+                                        .any(|(cid, _)| *cid == id)
+                                })
+                        }) {
+                            ui.label(format!(
+                                "You spent {} on {}.",
+                                format_cents(c.spend_cents),
+                                short_cat_label(&c.category_name)
+                            ));
+                            if ui.link("Set a monthly limit").clicked() {
+                                budget_category = c.category_id;
+                            }
+                        } else {
+                            ui.label("How much did you keep after spending?");
+                            go_cash_flow = ui.link("Check cash flow").clicked();
+                        }
+                    });
+                    ui.add_space(6.);
                     let mut category = None;
                     let mut all = false;
                     super::overview::lists(
@@ -755,7 +809,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         return;
     }
     if go_review {
+        app.purchase_review.open_pending();
         app.active_screen = Screen::Review;
+        return;
+    }
+    if go_cash_flow {
+        app.active_screen = Screen::BurnAndCashFlow;
+        return;
+    }
+    if let Some(id) = budget_category {
+        app.spending_state.new_budget_category = Some(id);
+        app.spending_state.new_budget_amount.clear();
+        app.spending_state.active_tab = SpendingSubTab::Budgets;
         return;
     }
     if go_subscriptions_tab {
@@ -927,7 +992,7 @@ fn render_budgets_card(
         ui,
         "Budgets",
         Some(
-            "Monthly spending limits per category — green means on pace, amber at risk, red over.",
+            "Choose a category and a monthly limit. Budgets track spending in the selected month, even when viewing multiple months.",
         ),
         |ui| {
             if budgets.is_empty() {
@@ -1649,7 +1714,10 @@ fn render_overview_tab(
                             let text_col = accent_for_theme(col, dark);
                             let delta = acc.spend_cents - acc.prev_spend_cents;
                             ui.horizontal_wrapped(|ui| {
-                                ui.label(RichText::new(&acc.account_name).strong());
+                                ui.label(
+                                    RichText::new(super::accounts::short_name(&acc.account_name))
+                                        .strong(),
+                                );
                                 ui.label(
                                     RichText::new(format!(
                                         "{} ({:.1}%)",
@@ -1713,7 +1781,7 @@ fn render_overview_tab(
                                 "{}  •  {}  •  {}",
                                 big.txn_date,
                                 short_cat_label(&big.category_name),
-                                big.account_label
+                                super::accounts::short_name(&big.account_label)
                             ))
                             .size(11.5)
                             .color(sub_col),
@@ -1773,232 +1841,256 @@ fn render_trends_tab(
     let dark = ui.visuals().dark_mode;
     let sub_col = subtle_color(ui);
 
-    // A. Cumulative Spend Pacing Curve (Legend at LeftTop so it never overlaps rising lines!)
-    section_card(
-        ui,
-        "Spending Pace: This Period vs. Previous Period",
-        Some("Cumulative spending from day 1 to the end of the window — see immediately if you are tracking ahead or behind."),
-        |ui| {
-            let curr_total = analysis.breakdown.total_spend_cents;
-            let prev_total = analysis.breakdown.prev_total_spend_cents;
-            let diff = curr_total - prev_total;
-            if prev_total > 0 {
-                let pct = (diff as f64 / prev_total as f64) * 100.0;
-                let (mut msg, col) = if diff <= 0 {
-                    (
-                        format!(
-                            "You finished {} ({:.1}%) below your prior period pace.",
-                            format_cents(diff.abs()),
-                            pct.abs()
-                        ),
-                        accent_for_theme(INCOME_GREEN, dark),
-                    )
-                } else {
-                    (
-                        format!(
-                            "You finished {} (+{:.1}%) above your prior period pace.",
-                            format_cents(diff),
-                            pct
-                        ),
-                        accent_for_theme(SPEND_RED, dark),
-                    )
-                };
-                if has_partial_prior_window(analysis, earliest_date) {
-                    msg.push_str(" (Note: earlier history only covers part of the prior window.)");
-                }
-                ui.label(RichText::new(msg).strong().color(col));
-                ui.add_space(4.0);
+    let monthly = analysis.monthly_trend.len() >= 2;
+    let mut selected = if !monthly
+        && matches!(
+            trend_mode,
+            TrendChartMode::NeedsVsWants | TrendChartMode::TopCategories
+        ) {
+        TrendChartMode::Weekday
+    } else {
+        *trend_mode
+    };
+    ui.horizontal_wrapped(|ui| {
+        for (mode, name) in [
+            (TrendChartMode::Weekday, "Day of week"),
+            (TrendChartMode::Pace, "Running total"),
+            (TrendChartMode::NeedsVsWants, "Needs vs. wants"),
+            (TrendChartMode::TopCategories, "Top categories"),
+        ] {
+            if !monthly
+                && matches!(
+                    mode,
+                    TrendChartMode::NeedsVsWants | TrendChartMode::TopCategories
+                )
+            {
+                continue;
             }
-
-            let curr_pts: PlotPoints = analysis
-                .cumulative_current
-                .iter()
-                .map(|p| [p.day_index as f64, p.cumulative_cents as f64 / 100.0])
-                .collect();
-            let prev_pts: PlotPoints = analysis
-                .cumulative_previous
-                .iter()
-                .map(|p| [p.day_index as f64, p.cumulative_cents as f64 / 100.0])
-                .collect();
-            let max_y = (curr_total.max(prev_total) as f64 / 100.0 * 1.12).max(10.0);
-
-            style_plot(Plot::new("spending_pacing_curve"))
-                .height(225.0)
-                .legend(Legend::default().position(Corner::LeftTop))
-                .allow_scroll(false)
-                .include_y(0.0)
-                .include_y(max_y)
-                .x_axis_formatter(|mark, _| format!("Day {:.0}", mark.value))
-                .y_axis_formatter(|mark, _| format_axis_dollars(mark.value, false))
-                .show(ui, |plot_ui| {
-                    if !analysis.cumulative_previous.is_empty() && prev_total > 0 {
-                        plot_ui.line(
-                            Line::new("", prev_pts)
-                                .name("Previous Period")
-                                .color(accent_for_theme(MUTED_TEXT, dark))
-                                .width(2.0)
-                                .style(LineStyle::dashed_dense()),
+            if ui.selectable_value(&mut selected, mode, name).clicked() {
+                *trend_mode = selected;
+            }
+        }
+    });
+    if !monthly {
+        ui.label(
+            RichText::new("Select 2M or longer to compare months with available history.")
+                .color(sub_col),
+        );
+    }
+    ui.add_space(8.);
+    if selected == TrendChartMode::Pace {
+        section_card(
+            ui,
+            "Running total",
+            Some("Each step up is money spent. A flat stretch means no new spending."),
+            |ui| {
+                let curr_total = analysis.breakdown.total_spend_cents;
+                let prev_total = analysis.breakdown.prev_total_spend_cents;
+                let diff = curr_total - prev_total;
+                if prev_total > 0 {
+                    let pct = (diff as f64 / prev_total as f64) * 100.0;
+                    let (mut msg, col) = if diff <= 0 {
+                        (
+                            format!(
+                                "You finished {} ({:.1}%) below your prior period pace.",
+                                format_cents(diff.abs()),
+                                pct.abs()
+                            ),
+                            accent_for_theme(INCOME_GREEN, dark),
+                        )
+                    } else {
+                        (
+                            format!(
+                                "You finished {} (+{:.1}%) above your prior period pace.",
+                                format_cents(diff),
+                                pct
+                            ),
+                            accent_for_theme(SPEND_RED, dark),
+                        )
+                    };
+                    if has_partial_prior_window(analysis, earliest_date) {
+                        msg.push_str(
+                            " (Note: earlier history only covers part of the prior window.)",
                         );
                     }
-                    plot_ui.line(
-                        Line::new("", curr_pts)
-                            .name("Current Period")
-                            .color(accent_for_theme(ACCENT_BLUE, dark))
-                            .width(2.5)
-                            .fill(0.0)
-                            .fill_alpha(0.15),
-                    );
-                });
-        },
-    );
+                    ui.label(RichText::new(msg).strong().color(col));
+                    ui.add_space(4.0);
+                }
 
-    ui.add_space(12.0);
-
-    // B. Monthly Spending Over Time (Legend at LeftTop + top headroom!)
-    section_card(
-        ui,
-        "Monthly Spending Over Time",
-        Some("Track whether total spending, essentials, or specific categories are trending up or down."),
-        |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label("View:");
-                ui.selectable_value(trend_mode, TrendChartMode::NeedsVsWants, "Needs vs. Wants");
-                ui.selectable_value(trend_mode, TrendChartMode::TopCategories, "Top Categories");
-            });
-            ui.add_space(4.0);
-
-            if analysis.monthly_trend.is_empty() {
-                ui.label(RichText::new("Not enough monthly history yet.").color(sub_col));
-            } else {
-                let month_labels: Vec<String> = analysis
-                    .monthly_trend
+                let curr_pts: PlotPoints = analysis
+                    .cumulative_current
                     .iter()
-                    .enumerate()
-                    .map(|(i, m)| {
-                        // Mark a partial latest month so its drop/spike isn't misread.
-                        let partial = i + 1 == analysis.monthly_trend.len()
-                            && m.month == latest_date.format("%Y-%m").to_string()
-                            && NaiveDate::from_ymd_opt(
-                                latest_date.year(),
-                                latest_date.month(),
-                                1,
-                            )
-                            .and_then(|f| f.checked_add_months(chrono::Months::new(1)))
-                            .is_some_and(|n| latest_date < n - Duration::days(1));
-                        if partial {
-                            format!("{} (partial)", m.month)
-                        } else {
-                            m.month.clone()
-                        }
-                    })
+                    .map(|p| [p.day_index as f64, p.cumulative_cents as f64 / 100.0])
                     .collect();
-                let peak_monthly = analysis
-                    .monthly_trend
+                let prev_pts: PlotPoints = analysis
+                    .cumulative_previous
                     .iter()
-                    .map(|m| m.total_cents)
-                    .max()
-                    .unwrap_or(10_000) as f64
-                    / 100.0;
+                    .map(|p| [p.day_index as f64, p.cumulative_cents as f64 / 100.0])
+                    .collect();
+                let max_y = (curr_total.max(prev_total) as f64 / 100.0 * 1.12).max(10.0);
 
-                style_plot(Plot::new("spending_monthly_trend_plot"))
-                    .height(235.0)
+                style_plot(Plot::new("spending_pacing_curve"))
+                    .height(225.0)
                     .legend(Legend::default().position(Corner::LeftTop))
                     .allow_scroll(false)
                     .include_y(0.0)
-                    .include_y((peak_monthly * 1.18).max(10.0))
-                    .x_axis_formatter(move |mark, _| {
-                        let idx = mark.value.round() as isize;
-                        if (mark.value - idx as f64).abs() < 0.01
-                            && idx >= 0
-                            && (idx as usize) < month_labels.len()
-                        {
-                            month_labels[idx as usize].clone()
-                        } else {
-                            String::new()
-                        }
-                    })
+                    .include_y(max_y)
+                    .x_axis_formatter(|mark, _| format!("Day {:.0}", mark.value))
                     .y_axis_formatter(|mark, _| format_axis_dollars(mark.value, false))
-                    .show(ui, |plot_ui| match *trend_mode {
-                        TrendChartMode::NeedsVsWants => {
-                            let total_pts: PlotPoints = analysis
-                                .monthly_trend
-                                .iter()
-                                .enumerate()
-                                .map(|(i, m)| [i as f64, m.total_cents as f64 / 100.0])
-                                .collect();
-                            let ess_pts: PlotPoints = analysis
-                                .monthly_trend
-                                .iter()
-                                .enumerate()
-                                .map(|(i, m)| [i as f64, m.essential_cents as f64 / 100.0])
-                                .collect();
-                            let disc_pts: PlotPoints = analysis
-                                .monthly_trend
-                                .iter()
-                                .enumerate()
-                                .map(|(i, m)| [i as f64, m.discretionary_cents as f64 / 100.0])
-                                .collect();
-
+                    .show(ui, |plot_ui| {
+                        if !analysis.cumulative_previous.is_empty() && prev_total > 0 {
                             plot_ui.line(
-                                Line::new("", total_pts)
-                                    .name("Total Spend")
-                                    .color(accent_for_theme(SPEND_RED, dark))
-                                    .width(2.5)
-                                    .fill(0.0)
-                                    .fill_alpha(0.15),
-                            );
-                            plot_ui.line(
-                                Line::new("", ess_pts)
-                                    .name("Essential")
-                                    .color(accent_for_theme(ACCENT_BLUE, dark))
-                                    .width(2.5),
-                            );
-                            plot_ui.line(
-                                Line::new("", disc_pts)
-                                    .name("Discretionary")
-                                    .color(accent_for_theme(PURPLE_ACCENT, dark))
-                                    .width(2.5),
+                                Line::new("", prev_pts)
+                                    .name("Previous Period")
+                                    .color(accent_for_theme(MUTED_TEXT, dark))
+                                    .width(2.0)
+                                    .style(LineStyle::dashed_dense()),
                             );
                         }
-                        TrendChartMode::TopCategories => {
-                            for (cat_idx, cat_name) in
-                                analysis.top_trend_categories.iter().enumerate()
+                        plot_ui.line(
+                            Line::new("", curr_pts)
+                                .name("Current Period")
+                                .color(accent_for_theme(ACCENT_BLUE, dark))
+                                .width(2.5)
+                                .fill(0.0)
+                                .fill_alpha(0.15),
+                        );
+                    });
+            },
+        );
+
+        return;
+    }
+    if selected != TrendChartMode::Weekday {
+        section_card(
+            ui,
+            "Monthly spending",
+            Some(if selected == TrendChartMode::NeedsVsWants {
+                "Compare essentials with optional spending. Partial months cover fewer days."
+            } else {
+                "Your three largest categories across the selected months. Partial months cover fewer days."
+            }),
+            |ui| {
+                ui.add_space(4.0);
+
+                if analysis.monthly_trend.is_empty() {
+                    ui.label(RichText::new("Not enough monthly history yet.").color(sub_col));
+                } else {
+                    let month_labels: Vec<String> = analysis
+                        .monthly_trend
+                        .iter()
+                        .enumerate()
+                        .map(|(i, m)| {
+                            // Mark a partial latest month so its drop/spike isn't misread.
+                            let partial = i + 1 == analysis.monthly_trend.len()
+                                && m.month == latest_date.format("%Y-%m").to_string()
+                                && NaiveDate::from_ymd_opt(
+                                    latest_date.year(),
+                                    latest_date.month(),
+                                    1,
+                                )
+                                .and_then(|f| f.checked_add_months(chrono::Months::new(1)))
+                                .is_some_and(|n| latest_date < n - Duration::days(1));
+                            if partial {
+                                format!("{} (partial)", m.month)
+                            } else {
+                                m.month.clone()
+                            }
+                        })
+                        .collect();
+                    let peak_monthly = analysis
+                        .monthly_trend
+                        .iter()
+                        .map(|m| m.total_cents)
+                        .max()
+                        .unwrap_or(10_000) as f64
+                        / 100.0;
+
+                    style_plot(Plot::new("spending_monthly_trend_plot"))
+                        .height(235.0)
+                        .legend(Legend::default().position(Corner::LeftTop))
+                        .allow_scroll(false)
+                        .include_y(0.0)
+                        .include_y((peak_monthly * 1.18).max(10.0))
+                        .x_axis_formatter(move |mark, _| {
+                            let idx = mark.value.round() as isize;
+                            if (mark.value - idx as f64).abs() < 0.01
+                                && idx >= 0
+                                && (idx as usize) < month_labels.len()
                             {
-                                let pts: PlotPoints = analysis
+                                month_labels[idx as usize].clone()
+                            } else {
+                                String::new()
+                            }
+                        })
+                        .y_axis_formatter(|mark, _| format_axis_dollars(mark.value, false))
+                        .show(ui, |plot_ui| match selected {
+                            TrendChartMode::NeedsVsWants => {
+                                let ess_pts: PlotPoints = analysis
                                     .monthly_trend
                                     .iter()
                                     .enumerate()
-                                    .map(|(m_idx, m)| {
-                                        let cents = m
-                                            .category_cents
-                                            .iter()
-                                            .find(|(n, _)| n == cat_name)
-                                            .map(|(_, c)| *c)
-                                            .unwrap_or(0);
-                                        [m_idx as f64, cents as f64 / 100.0]
-                                    })
+                                    .map(|(i, m)| [i as f64, m.essential_cents as f64 / 100.0])
                                     .collect();
-                                let col = CATEGORY_PALETTE[cat_idx % CATEGORY_PALETTE.len()];
+                                let disc_pts: PlotPoints = analysis
+                                    .monthly_trend
+                                    .iter()
+                                    .enumerate()
+                                    .map(|(i, m)| [i as f64, m.discretionary_cents as f64 / 100.0])
+                                    .collect();
+
                                 plot_ui.line(
-                                    Line::new("", pts)
-                                        .name(short_cat_label(cat_name))
-                                        .color(col)
+                                    Line::new("", ess_pts)
+                                        .name("Essential")
+                                        .color(accent_for_theme(ACCENT_BLUE, dark))
+                                        .width(2.5),
+                                );
+                                plot_ui.line(
+                                    Line::new("", disc_pts)
+                                        .name("Discretionary")
+                                        .color(accent_for_theme(PURPLE_ACCENT, dark))
                                         .width(2.5),
                                 );
                             }
-                        }
-                    });
-            }
-        },
-    );
+                            TrendChartMode::TopCategories => {
+                                for (cat_idx, cat_name) in
+                                    analysis.top_trend_categories.iter().take(3).enumerate()
+                                {
+                                    let pts: PlotPoints = analysis
+                                        .monthly_trend
+                                        .iter()
+                                        .enumerate()
+                                        .map(|(m_idx, m)| {
+                                            let cents = m
+                                                .category_cents
+                                                .iter()
+                                                .find(|(n, _)| n == cat_name)
+                                                .map(|(_, c)| *c)
+                                                .unwrap_or(0);
+                                            [m_idx as f64, cents as f64 / 100.0]
+                                        })
+                                        .collect();
+                                    let col = CATEGORY_PALETTE[cat_idx % CATEGORY_PALETTE.len()];
+                                    plot_ui.line(
+                                        Line::new("", pts)
+                                            .name(short_cat_label(cat_name))
+                                            .color(col)
+                                            .width(2.5),
+                                    );
+                                }
+                            }
+                            TrendChartMode::Pace | TrendChartMode::Weekday => {}
+                        });
+                }
+            },
+        );
 
-    ui.add_space(12.0);
-
-    // C. Day-of-Week Spending Habits
+        return;
+    }
     section_card(
         ui,
-        "Day-of-Week Spending Habits",
-        Some("Discover whether weekend outings or weekday routines drive your spending."),
+        "Which days cost the most?",
+        Some("Bars add up all spending on each weekday in this period."),
         |ui| {
             let peak_day = analysis
                 .weekday_spending
@@ -2215,8 +2307,8 @@ fn render_habits_tab(
     // B. Sortable Top Merchants Table
     section_card(
         ui,
-        "Top Merchants Breakdown",
-        Some("Click any merchant to inspect every purchase in the Transactions ledger."),
+        "Top merchants",
+        Some("30-day pace scales spending to the same length of time. Share is the portion of all spending in this view. Select a name to see purchases."),
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("Sort by:");
@@ -2225,7 +2317,7 @@ fn render_habits_tab(
                 ui.selectable_value(
                     sort_mode,
                     MerchantSortMode::HighestAvgTicket,
-                    "Highest Avg Ticket",
+                    "Most per visit",
                 );
                 ui.selectable_value(
                     sort_mode,
@@ -2256,19 +2348,14 @@ fn render_habits_tab(
                 }
                 MerchantSortMode::BiggestIncrease => {
                     sorted.sort_by(|a, b| {
-                        let da = a.spend_cents - a.prev_window_spend_cents;
-                        let db = b.spend_cents - b.prev_window_spend_cents;
+                        let da = merchant_pace(analysis,a).1;
+                        let db = merchant_pace(analysis,b).1;
                         db.cmp(&da).then_with(|| b.spend_cents.cmp(&a.spend_cents))
                     });
                 }
             }
 
-            let max_spend = sorted
-                .iter()
-                .map(|m| m.spend_cents)
-                .max()
-                .unwrap_or(1)
-                .max(1) as f32;
+            let total = analysis.breakdown.total_spend_cents.max(1) as f32;
             let track = bar_track_color(ui);
             let meter_w = if ui.available_width() >= 1200.0 {
                 130.0
@@ -2285,16 +2372,16 @@ fn render_habits_tab(
                 .column(egui_extras::Column::initial(96.0).at_least(70.0))
                 .column(egui_extras::Column::initial(56.0).at_least(48.0))
                 .column(egui_extras::Column::initial(74.0).at_least(66.0))
-                .column(egui_extras::Column::initial(66.0).at_least(56.0))
+                .column(egui_extras::Column::initial(88.0).at_least(76.0))
                 .header(20.0, |mut header| {
                     for h in [
                         "Merchant",
-                        "Total Spend",
-                        "Relative",
-                        "vs Prior",
+                        "Total",
+                        "Share",
+                        "Change",
                         "Visits",
-                        "Avg Ticket",
-                        "Per mo",
+                        "Per visit",
+                        "30-day pace",
                     ] {
                         header.col(|ui| {
                             ui.strong(h);
@@ -2304,7 +2391,8 @@ fn render_habits_tab(
                 .body(|mut body| {
                     for (i, m) in sorted.iter().take(25).enumerate() {
                         let col = CATEGORY_PALETTE[i % CATEGORY_PALETTE.len()];
-                        body.row(18.0, |mut row| {
+                        let (pace,delta)=merchant_pace(analysis,m);
+                        body.row(28.0, |mut row| {
                             row.col(|ui| {
                                 if ui.link(&m.merchant_name).clicked() {
                                     *drill_merchant = Some((m.merchant_id, None));
@@ -2321,10 +2409,12 @@ fn render_habits_tab(
                                 );
                             });
                             row.col(|ui| {
-                                ui.allocate_ui(Vec2::new(meter_w, 12.0), |ui| {
+                                let share=m.spend_cents as f32 / total;
+                                ui.label(format!("{:.1}%",share*100.));
+                                ui.allocate_ui(Vec2::new((meter_w-48.).max(12.), 12.0), |ui| {
                                     horizontal_bar_meter(
                                         ui,
-                                        m.spend_cents as f32 / max_spend,
+                                        share,
                                         7.0,
                                         col,
                                         track,
@@ -2332,7 +2422,6 @@ fn render_habits_tab(
                                 });
                             });
                             row.col(|ui| {
-                                let delta = m.spend_cents - m.prev_window_spend_cents;
                                 let dc = if delta > 0 {
                                     accent_for_theme(SPEND_RED, dark)
                                 } else if delta < 0 {
@@ -2343,9 +2432,9 @@ fn render_habits_tab(
                                 ui.with_layout(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
-                                        ui.label(
-                                            RichText::new(format_cents_signed(delta)).color(dc),
-                                        );
+                                        if analysis.breakdown.prev_total_spend_cents>0{
+                                            ui.label(RichText::new(format_cents_signed(delta)).color(dc)).on_hover_text("Change in 30-day pace from the prior period.");
+                                        }else{ui.label("—");}
                                     },
                                 );
                             });
@@ -2370,7 +2459,7 @@ fn render_habits_tab(
                                     egui::Layout::right_to_left(egui::Align::Center),
                                     |ui| {
                                         ui.label(
-                                            RichText::new(format!("{:.1}×", m.frequency_per_month))
+                                            RichText::new(format_cents(pace))
                                                 .color(sub_col),
                                         );
                                     },
@@ -2383,7 +2472,21 @@ fn render_habits_tab(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+fn merchant_pace(
+    analysis: &DetailedSpendingAnalysis,
+    m: &crate::analytics::spending::MerchantRanking,
+) -> (i64, i64) {
+    use crate::analytics::spending::per_days;
+    let pace = per_days(m.spend_cents, analysis.cumulative_current.len(), 30).unwrap_or_default();
+    let previous = per_days(
+        m.prev_window_spend_cents,
+        analysis.cumulative_previous.len(),
+        30,
+    )
+    .unwrap_or_default();
+    (pace, pace - previous)
+}
+
 fn render_subscriptions_tab(ui: &mut Ui, recurring: &[RecurringCharge], as_of: NaiveDate) {
     let sub_col = subtle_color(ui);
 

@@ -405,6 +405,13 @@ pub(super) struct PurchaseReview {
 }
 
 impl PurchaseReview {
+    pub(super) fn open_pending(&mut self) {
+        self.queue = if self.category_count > 0 {
+            Queue::Categories
+        } else {
+            Queue::Purchases
+        };
+    }
     pub(super) fn refresh(&mut self, db: &crate::db::Database) -> crate::error::Result<usize> {
         self.category_count = db.conn().query_row(
             "SELECT COUNT(*) FROM transactions WHERE needs_review=1",
@@ -412,6 +419,8 @@ impl PurchaseReview {
             |r| r.get::<_, i64>(0),
         )? as usize;
         self.purchases = db.purchases_over_50()?;
+        self.drafts
+            .retain(|id, _| self.purchases.iter().any(|p| p.id == *id));
         self.pending = self.purchases.iter().filter(|p| p.reason.is_none()).count();
         if self.category_count == 0 && self.pending > 0 && self.queue == Queue::Categories {
             self.queue = Queue::Purchases;
@@ -497,7 +506,7 @@ fn show_purchases(app: &mut FinanceApp, ui: &mut Ui) {
         ui.label("All purchases over $50 have a reason.");
         return;
     } else {
-        ui.label("Why did you spend more than $50? Add a reason or mark the purchase as impulse spending.");
+        ui.label("Add a reason or choose Impulse. You can revisit either under Saved reasons. This won’t change your totals.");
     }
     let mut save = None;
     egui::ScrollArea::vertical()
@@ -512,7 +521,11 @@ fn show_purchases(app: &mut FinanceApp, ui: &mut Ui) {
                     ui.separator();
                     ui.horizontal_wrapped(|ui| {
                         ui.strong(&p.merchant);
-                        ui.label(format!("{} · {}", p.account, p.date));
+                        ui.label(format!(
+                            "{} · {}",
+                            super::accounts::short_name(&p.account),
+                            p.date
+                        ));
                         ui.strong(format_cents(p.spent_cents));
                     });
                     if let Some(action) = reason_editor(ui, p, &mut state.drafts) {
@@ -553,6 +566,19 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             }
         }
     });
+    if app.cached_review_count == 0 && state.queue != Queue::History {
+        ui.label("No reviews waiting. See what you spent or add another statement.");
+        ui.horizontal(|ui| {
+            if ui.button("See spending").clicked() {
+                app.spending_state.active_tab = super::spending_screen::SpendingSubTab::Overview;
+                app.active_screen = super::Screen::Spending;
+            }
+            if ui.button("Add statements").clicked() {
+                app.active_screen = super::Screen::Import;
+            }
+        });
+        return;
+    }
     if state.queue != Queue::Categories {
         show_purchases(app, ui);
         return;
@@ -560,7 +586,6 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
     let categories = app.db.list_categories().unwrap_or_default();
     let cat_map = app.db.category_display_map().unwrap_or_default();
-    let learning_examples_count = app.db.count_learning_examples().unwrap_or(0);
     let review_txns = app
         .db
         .query_transactions(&TransactionFilter {
@@ -576,9 +601,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let dark = ui.visuals().dark_mode;
     let subtle = subtle_text_color(dark);
 
-    ui.label(format!(
-        "{total_group_count} merchant groups · {learning_examples_count} examples learned locally"
-    ));
+    ui.label("Check the suggested category for each merchant. Your corrections help Tally sort future purchases.");
 
     if total_review_txns == 0 {
         section_card(ui, "Categories complete", None, |ui| {
@@ -587,6 +610,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     .size(14.0)
                     .color(semantic_color(INCOME_GREEN, dark)),
             );
+            if ui.button("Review purchases over $50").clicked() {
+                state.queue = Queue::Purchases;
+            }
         });
         return;
     }

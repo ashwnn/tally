@@ -1962,6 +1962,15 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
     let mut env = seed_visual_test_db();
     let out_dir = PathBuf::from("target").join("visual_tests");
     let mut harness = VisualHarness::new(out_dir);
+    let tmp = tempfile::tempdir().unwrap();
+    let mut fresh = FinanceApp::new(
+        Database::open_in_memory().unwrap(),
+        AppConfig::from_data_dir(tmp.path().into()),
+        MasterKey::generate(),
+        KeySource::Ephemeral,
+    );
+    assert_eq!(fresh.active_screen, Screen::Import);
+    harness.capture_screen(&mut fresh, "first_import", 960, 640, true);
 
     let screen_specs: &[(&str, Screen, Option<SpendingSubTab>)] = &[
         ("import", Screen::Import, None),
@@ -2010,6 +2019,9 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         env.app.active_screen = Screen::Transactions;
         env.app.txns_state.detail = Some(env.app.db.purchases_over_50().unwrap()[0].id);
         harness.capture_screen(&mut env.app, "transaction_detail", w, h, true);
+        env.app.txns_state.pending_delete = env.app.txns_state.detail;
+        harness.capture_screen(&mut env.app, "delete_confirmation", w, h, true);
+        env.app.txns_state.pending_delete = None;
         env.app.txns_state.detail = None;
     }
 
@@ -2057,7 +2069,7 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
     }
 
     let report_path = harness.write_audit_report();
-    assert_eq!(harness.report.total_screenshots, 47);
+    assert_eq!(harness.report.total_screenshots, 51);
     assert!(report_path.exists());
 
     // Print concise visual audit summary for `--nocapture` runs

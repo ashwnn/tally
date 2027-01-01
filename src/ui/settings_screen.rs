@@ -1098,11 +1098,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             section_card(
                 ui,
                 "MCP Server (Model Context Protocol)",
-                Some("Expose your local ledger over stdio (tally mcp) with 11 tools and 4 resources for Claude Desktop, Cursor, Antigravity, or self-hosted MCP clients."),
+                Some("Connect a trusted assistant to ask about spending, statements, transfers, purchase reviews, budgets and goals."),
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
                         status_badge(ui, "LOCAL STDIO TRANSPORT", accent_green);
-                        status_badge(ui, "11 TOOLS • 4 RESOURCES", accent_blue);
+                        status_badge(ui, "16 TOOLS • 4 RESOURCES", accent_blue);
                         if ui.button("Copy MCP Config JSON").clicked() {
                             copy_mcp_clicked = true;
                         }
@@ -1233,12 +1233,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             // 5. Accounts
             // =================================================================
             let accounts = app.db.list_accounts().unwrap_or_default();
-            let mut rename_req: Option<(i64, String)> = None;
 
             section_card(
                 ui,
                 "Accounts",
-                Some("Rename imported bank and credit card accounts."),
+                None,
                 |ui| {
                     if accounts.is_empty() {
                         ui.label(
@@ -1248,42 +1247,10 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .color(subtle_col),
                         );
                     } else {
-                        for a in &accounts {
-                            let buf = app
-                                .settings_state
-                                .account_rename_bufs
-                                .entry(a.id)
-                                .or_insert_with(|| a.nickname.clone());
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(format!(
-                                    "{} {} ••{}",
-                                    a.institution, a.account_type, a.last4
-                                ));
-                                ui.add(egui::TextEdit::singleline(buf).desired_width(195.0));
-                                if ui.small_button("Rename").clicked() {
-                                    rename_req = Some((a.id, buf.clone()));
-                                }
-                            });
-                        }
+                        super::accounts::editor(app,ui,&accounts);
                     }
                 },
             );
-
-            if let Some((aid, name)) = rename_req {
-                let name = name.trim().to_string();
-                if name.is_empty() {
-                    app.set_toast("Account nickname cannot be empty.", true);
-                } else {
-                    match app.db.update_account_nickname(aid, &name) {
-                        Ok(()) => {
-                            app.settings_state.account_rename_bufs.insert(aid, name);
-                            app.set_toast("Updated account nickname", false);
-                            app.mark_dirty();
-                        }
-                        Err(e) => app.set_toast(format!("Rename failed: {}", e), true),
-                    }
-                }
-            }
 
             ui.add_space(12.0);
 
@@ -1561,7 +1528,7 @@ fn appearance(app: &mut FinanceApp, ui: &mut Ui) {
     section_card(
         ui,
         "Audit Log & Appearance",
-        Some("Inspect recent ledger edits and toggle Dark / Light theme."),
+        Some("Inspect recent edits and adjust the theme and motion."),
         |ui| {
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -1577,6 +1544,14 @@ fn appearance(app: &mut FinanceApp, ui: &mut Ui) {
                     app.config.light_mode = !app.dark_mode;
                     if let Err(e) = app.config.save() {
                         app.set_toast(format!("Could not save theme preference: {}", e), true);
+                    }
+                }
+                if ui
+                    .checkbox(&mut app.config.reduce_motion, "Reduce motion")
+                    .changed()
+                {
+                    if let Err(e) = app.config.save() {
+                        app.set_toast(format!("Could not save motion preference: {e}"), true);
                     }
                 }
                 status_badge(

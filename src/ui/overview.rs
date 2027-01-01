@@ -204,6 +204,33 @@ pub(super) fn summary(
             ui.label(display(total, 46.));
         }
     });
+    let previous_days = analysis.cumulative_previous.len();
+    let average = format_cents(analysis.daily_avg_cents);
+    let comparison =
+        crate::analytics::spending::per_days(b.prev_total_spend_cents, previous_days, 1)
+            .filter(|_| earliest <= prior && b.prev_total_spend_cents > 0);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(display(format!("{average} / day"), 18.));
+        if let Some(previous) = comparison {
+            let change = analysis.daily_avg_cents - previous;
+            let text = match change.cmp(&0) {
+                std::cmp::Ordering::Equal => "unchanged".to_owned(),
+                std::cmp::Ordering::Greater => format!("{} more per day", format_cents(change)),
+                std::cmp::Ordering::Less => format!("{} less per day", format_cents(-change)),
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Previously {} / day  ·  {text}",
+                    format_cents(previous)
+                ))
+                .color(muted),
+            );
+        }
+    })
+    .response
+    .on_hover_text(
+        "Total spending divided by calendar days in each period, including days you spent nothing.",
+    );
     ui.horizontal_wrapped(|ui| {
         if b.prev_total_spend_cents > 0 && earliest <= prior {
             let accent = semantic_color(if delta > 0 { SPEND_RED } else { INCOME_GREEN }, dark);
@@ -225,13 +252,7 @@ pub(super) fn summary(
             };
             ui.label(RichText::new(text).color(muted));
         } else {
-            ui.label(
-                RichText::new(format!(
-                    "{} per day  ·  Limited comparison history",
-                    format_cents(analysis.daily_avg_cents)
-                ))
-                .color(muted),
-            );
+            ui.label(RichText::new("Add earlier statements to compare spending.").color(muted));
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut legend = |text: String, dashed: bool| {
@@ -316,10 +337,8 @@ pub(super) fn mark(ui: &Ui, center: Pos2, label: &str) -> Color32 {
 pub(super) fn row(ui: &mut Ui, height: f32) -> egui::Response {
     let (rect, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
-    if response.hovered() || response.has_focus() {
-        ui.painter()
-            .rect_filled(rect, 8., ui.visuals().widgets.hovered.weak_bg_fill);
-    }
+    ui.painter()
+        .rect_filled(rect, 8., super::theme::hover_fill(ui, &response));
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -431,7 +450,7 @@ pub(super) fn lists(
                     ui,
                     left + vec2(44., 10.),
                     r.rect.width() - 197.,
-                    &t.account_label,
+                    super::accounts::short_name(&t.account_label),
                     12.,
                     muted,
                 );

@@ -88,6 +88,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deleting_one_entry_preserves_transfer_exclusion_and_cleans_children() {
+        let db = Database::open_in_memory().unwrap();
+        db.conn.execute_batch(
+            "INSERT INTO accounts VALUES(1,'Example','chequing','1234','Checking','CAD',1);
+             INSERT INTO categories(id,name,kind) VALUES(901,'Example expense','essential');
+             INSERT INTO transactions(id,account_id,txn_date,amount_cents,raw_description,clean_description,transfer_group_id,fingerprint)
+             VALUES (1,1,'2026-01-01',8000,'Payment','Payment','pair','1'),
+                    (2,1,'2026-01-01',-8000,'Payment','Payment','pair','2');
+             INSERT INTO transaction_splits(transaction_id,category_id,amount_cents) VALUES(1,901,8000);"
+        ).unwrap();
+        db.review_purchase(1, &PurchaseReason::Impulse).unwrap();
+        let t = db.get_transaction(1).unwrap().unwrap();
+        db.delete_transaction(&t).unwrap();
+        assert!(db.delete_transaction(&t).is_err());
+        assert!(db.get_transaction_splits(1).unwrap().is_empty());
+        assert!(db.purchases_over_50().unwrap().is_empty());
+        assert!(db
+            .get_transaction(2)
+            .unwrap()
+            .unwrap()
+            .transfer_group_id
+            .unwrap()
+            .starts_with("manual-"));
+        assert_eq!(
+            db.conn
+                .query_row("SELECT count(*) FROM purchase_reviews", [], |r| r
+                    .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        assert_eq!(
+            db.conn
+                .query_row(
+                    "SELECT count(*) FROM audit_log WHERE action='delete_transaction'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+    }
+
+    #[test]
     fn spending_review_is_independent_of_category_review_and_honors_splits() {
         let db = Database::open_in_memory().unwrap();
         db.conn.execute_batch(

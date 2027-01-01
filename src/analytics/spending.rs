@@ -34,6 +34,17 @@ pub struct MerchantRanking {
     pub frequency_per_month: f64,
 }
 
+pub(crate) fn per_days(cents: i64, days: usize, period: usize) -> Option<i64> {
+    (days > 0).then(|| (cents as f64 * period as f64 / days as f64).round() as i64)
+}
+
+#[test]
+fn comparable_rates_use_actual_calendar_lengths() {
+    assert_eq!(per_days(28000, 28, 1), per_days(31000, 31, 1));
+    assert_eq!(per_days(31000, 31, 30), Some(30000));
+    assert_eq!(per_days(100, 0, 30), None);
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonthBridgeItem {
     pub category_id: Option<i64>,

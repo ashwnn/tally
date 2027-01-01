@@ -32,7 +32,13 @@ fn nav_item(app: &mut FinanceApp, ui: &mut Ui, index: usize) {
         if active {
             ui.visuals_mut().override_text_color = Some(semantic_color(ACCENT_BLUE, app.dark_mode));
         }
-        if ui.add(button.right_text(count)).clicked() {
+        let button = button.right_text(count);
+        let response = if active {
+            ui.add(button)
+        } else {
+            quiet_button(ui, button)
+        };
+        if response.clicked() {
             app.pending_statement_delete = None;
             app.active_screen = screen;
         }

@@ -611,6 +611,27 @@ impl Database {
         Ok(Some(self.conn.last_insert_rowid()))
     }
 
+    pub(crate) fn delete_transaction(&self, expected: &Transaction) -> Result<()> {
+        self.atomic(|| {
+            let id = expected.id;
+            let removed = self.conn.execute(
+                "DELETE FROM transactions WHERE id=?1 AND fingerprint=?2 AND transfer_group_id IS ?3",
+                params![id, expected.fingerprint, expected.transfer_group_id],
+            )?;
+            if removed != 1 {
+                return Err(FinanceError::Validation("Entry changed or already deleted. Reopen it to check.".into()));
+            }
+            if let Some(group) = &expected.transfer_group_id {
+                // A surviving payment is still a transfer, not new income or spending.
+                self.conn.execute(
+                    "UPDATE transactions SET transfer_group_id=?1 WHERE transfer_group_id=?2",
+                    params![format!("manual-{}",uuid::Uuid::new_v4()),group],
+                )?;
+            }
+            self.log_audit("delete_transaction",&format!("transaction:{id}"),Some(&expected.amount_cents.to_string()),None)
+        })
+    }
+
     pub fn get_transaction(&self, id: i64) -> Result<Option<Transaction>> {
         self.conn
             .query_row(
@@ -1715,7 +1736,9 @@ impl Database {
             .conn
             .query_row(
                 "SELECT id, entity, before FROM audit_log
-                 WHERE action = 'update_category'
+                 WHERE action = 'update_category' AND EXISTS (
+                     SELECT 1 FROM transactions t WHERE entity = 'transaction:' || t.id
+                 )
                  ORDER BY id DESC LIMIT 1",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),

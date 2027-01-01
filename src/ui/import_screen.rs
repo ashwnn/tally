@@ -6,7 +6,7 @@ use crate::ui::theme::{
     section_card, semantic_color, status_badge, subtle_text_color, ACCENT_BLUE, INCOME_GREEN,
     SPEND_RED, WARN_AMBER,
 };
-use crate::ui::FinanceApp;
+use crate::ui::{FinanceApp, Screen};
 use crate::{import_and_categorize_file, BatchFileRequest};
 use egui::{Color32, RichText, Stroke, Ui, Vec2};
 use std::path::PathBuf;
@@ -50,6 +50,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
         .id_salt("import_screen_main_scroll")
         .auto_shrink([false, false])
         .show(ui, |ui| {
+            let statements = app.db.list_statements().unwrap_or_default();
+            let first=statements.is_empty() && app.import_log.is_empty();
+            if first{
+                ui.label(super::theme::display("Start with one month",20.));
+                ui.label("Download a statement from your bank. No bank login is needed here.");
+                ui.add_space(8.);
+            }
             // Drop zone card
             let drop_fill = if hovering {
                 Color32::from_rgba_unmultiplied(79, 156, 249, 40)
@@ -116,11 +123,49 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                         }
 
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Import both sides together. Matched transfers and card payments won’t count as spending or income.").color(subtle));
+                        ui.label(RichText::new("Add bank and card statements for the same dates. Matched payments and transfers won’t count as spending or income.").color(subtle));
                     });
                 });
 
             ui.add_space(14.0);
+            if first{
+                section_card(ui,"What happens next?",None,|ui|{
+                    for (step,detail) in [
+                        ("1   Import","Tally finds your accounts, skips duplicate files and sorts purchases locally."),
+                        ("2   Review","Check uncertain categories and note why you spent over $50."),
+                        ("3   Plan","Compare daily spending, set a category limit or choose a savings goal."),
+                    ]{
+                        ui.horizontal_wrapped(|ui|{
+                            ui.strong(step);
+                            ui.label(RichText::new(detail).color(subtle));
+                        });
+                    }
+                });
+                return;
+            }
+            if !bg_busy && !statements.is_empty(){
+                let pending=app.cached_review_count;
+                section_card(ui,if pending>0{"Check your transactions"}else{"Explore your spending"},app.last_import_receipt.as_deref(),|ui|{
+                    if pending>0{
+                        ui.label("Check categories first. A purchase may also need a reason, but it only counts once.");
+                    }
+                    ui.horizontal_wrapped(|ui|{
+                        if pending>0 && ui.button(format!("Review {pending} transactions")).clicked(){
+                            app.purchase_review.open_pending();
+                            app.active_screen=Screen::Review;
+                        }
+                        if ui.button("See spending").clicked(){
+                            app.spending_state=Default::default();
+                            app.active_screen=Screen::Spending;
+                        }
+                        if ui.link("View transactions").clicked(){
+                            app.txns_state=Default::default();
+                            app.active_screen=Screen::Transactions;
+                        }
+                    });
+                });
+                ui.add_space(10.);
+            }
 
             // Recent session import results
             if !app.import_log.is_empty() {
@@ -128,14 +173,14 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(format!(
-                            "Import Results (This Session — {})",
+                            "Files this session ({})",
                             app.import_log.len()
                         ))
                         .size(15.0)
                         .strong(),
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear Session Log").clicked() {
+                        if ui.small_button("Dismiss results").clicked() {
                             clear_log = true;
                         }
                     });
@@ -406,6 +451,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
 
                 if clear_log {
                     app.import_log.clear();
+                    app.last_import_receipt=None;
                     app.last_batch_cascade = None;
                 } else if let Some((idx, path, parser, acc_id)) = retry_action {
                     if idx < app.import_log.len() {
@@ -427,14 +473,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
             }
 
             // Imported statement history inside a responsive card with horizontal scroll
-            let statements = app.db.list_statements().unwrap_or_default();
             let accounts = app.db.list_accounts().unwrap_or_default();
             let mut to_delete: Option<i64> = None;
 
             section_card(
                 ui,
-                "Statement Archive History",
-                Some(&format!("{} statement(s) archived locally", statements.len())),
+                "Statement history",
+                Some("Status reflects the original import. If marked Check, compare the entries with your statement."),
                 |ui| {
                     if statements.is_empty() {
                         ui.label(
@@ -466,8 +511,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                             let acc_name = accounts
                                                 .iter()
                                                 .find(|a| a.id == s.account_id)
-                                                .map(|a| a.nickname.as_str())
-                                                .unwrap_or("Account");
+                                                .map(|a| super::accounts::name(a,&accounts))
+                                                .unwrap_or_else(||"Account".into());
                                             ui.label(&s.original_filename);
                                             ui.label(acc_name);
                                             ui.label(format!(

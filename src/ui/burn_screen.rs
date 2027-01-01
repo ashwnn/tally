@@ -114,7 +114,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         .show(ui, |ui| {
             // Controls strip — wraps cleanly at 960px
             ui.horizontal_wrapped(|ui| {
-                ui.label("Window:");
+                ui.label("Spending history:");
                 for (m, lbl) in [
                     (3, "3M"),
                     (6, "6M"),
@@ -130,23 +130,24 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         app.burn_state.window_months = m;
                     }
                 }
-                ui.scope(|ui| {
+            });
+            ui.collapsing("Adjust the spending estimate",|ui|{
+                ui.horizontal_wrapped(|ui|{
                     ui.spacing_mut().slider_width = 110.0;
                     ui.add(
                         egui::Slider::new(&mut app.burn_state.window_months, 3..=60).text("mo"),
                     );
-                });
                 ui.label("Outlier cap ($):");
                 ui.add(
                     egui::DragValue::new(&mut app.burn_state.outlier_threshold_dollars)
                         .speed(25.0)
                         .range(50.0..=25_000.0),
                 );
-            });
+                });
 
             // Collapsible category exclusions
             egui::CollapsingHeader::new(format!(
-                "Exclude Categories from Burn ({} excluded)",
+                "Exclude categories from this estimate ({} excluded)",
                 app.burn_state.excluded_categories.len()
             ))
             .show(ui, |ui| {
@@ -168,6 +169,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 });
             });
 
+            });
             let mut window = BurnWindow {
                 months: app.burn_state.window_months,
                 excluded_category_ids: app
@@ -227,6 +229,31 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             let cf = &cache.cash_flow;
 
             ui.add_space(10.0);
+            if cache.latest_txn_date.is_none(){
+                ui.label("Add your bank and card statements to compare income with expenses.");
+                if ui.button("Add statements").clicked(){app.active_screen=super::Screen::Import;}
+                return;
+            }
+            let saved=cf.trailing_12m_avg_monthly_savings_cents;
+            ui.horizontal_wrapped(|ui|{
+                if cf.trailing_12m_income_cents<=0{
+                    ui.strong("No income found. Add the account where you get paid before judging savings.");
+                    if ui.link("Add statements").clicked(){app.active_screen=super::Screen::Import;}
+                }else{
+                    let n=cf.monthly.len().min(12);
+                    ui.strong(format!("{} {} per month on average · {} {} of data",
+                        if saved<0{"You spent more than you earned by"}else{"You kept"},
+                        format_cents(saved.abs()),n,if n==1{"month"}else{"months"}));
+                    if saved<=0{
+                        if ui.link("Set a spending limit").clicked(){
+                            app.spending_state.active_tab=super::spending_screen::SpendingSubTab::Budgets;
+                            app.active_screen=super::Screen::Spending;
+                        }
+                    }else if ui.link("Plan a savings goal").clicked(){app.active_screen=super::Screen::Goals;}
+                }
+            });
+            ui.label(RichText::new("Savings are income minus spending. Matched transfers don’t count. The history controls above only change spending estimates.").color(subtle_text_color(ui.visuals().dark_mode)));
+            ui.add_space(6.);
 
             let wants_monthly = (burn.gross_monthly_cents - burn.essential_monthly_cents).max(0);
             let wants_pct = if burn.gross_monthly_cents > 0 {
@@ -237,7 +264,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             let savings_accent = cf.trailing_12m_savings_rate_pct.map(savings_rate_accent);
             let kpis = [
                 KpiItem {
-                    title: "Annualized burn",
+                    title: "Yearly spending pace",
                     value: format_cents(burn.gross_monthly_cents.saturating_mul(12)),
                     subtitle: Some(format!(
                         "{} / mo · {} / day",
@@ -247,7 +274,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     accent: Some(if cf.trailing_12m_saved_cents < 0 { SPEND_RED } else { WARN_AMBER }),
                 },
                 KpiItem {
-                    title: "Discretionary bleed",
+                    title: "Wants per month",
                     value: format_cents(wants_monthly),
                     subtitle: Some(format!("{wants_pct:.0}% of spend · {} / yr",
                         format_cents(wants_monthly.saturating_mul(12))
@@ -261,7 +288,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     accent: None,
                 },
                 KpiItem {
-                    title: "Trailing 12M Savings Rate",
+                    title: "Savings rate",
                     value: cf
                         .trailing_12m_savings_rate_pct
                         .map(|r| format!("{:.1}%", r))
@@ -273,7 +300,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     accent: savings_accent,
                 },
                 KpiItem {
-                    title: "Runway",
+                    title: "Essentials covered",
                     value: cf
                         .runway_months
                         .map(|m| format!("{:.1} mo", m))

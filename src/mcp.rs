@@ -346,8 +346,16 @@ fn jsonrpc_error(id: Value, code: i64, message: String) -> Value {
 }
 
 fn tool_error_result(message: &str) -> Value {
+    let code = if message.starts_with("Unknown tool") {
+        "unknown_tool"
+    } else if message.starts_with("Invalid") {
+        "invalid_arguments"
+    } else {
+        "tool_failed"
+    };
     json!({
         "content": [{ "type": "text", "text": message }],
+        "_meta":{"tally/errorCode":code},
         "isError": true
     })
 }
@@ -357,7 +365,7 @@ fn tool_error_result(message: &str) -> Value {
 // -----------------------------------------------------------------------------
 
 fn tool_definitions() -> Value {
-    json!([
+    let mut definitions = json!([
         {
             "name": "get_spending_summary",
             "description": "Compute comprehensive spending analysis (categories, merchants, monthly trend, weekday distribution, account breakdown, essential vs discretionary split, and previous-window comparison).",
@@ -483,7 +491,23 @@ fn tool_definitions() -> Value {
                 "properties": {}
             }
         }
-    ])
+    ]);
+    for (name,description) in [
+        ("list_statements","Imported periods, account IDs, reconciliation at import and current transaction counts. No file paths."),
+        ("list_transfers","Transfer and card payment entries, newest first. Match by group_id; other_entry_id is null for single entries. Amounts are signed cents."),
+        ("list_purchase_reviews","Purchases over $50 with pending, impulse or justified status. Excludes transfers. No private reason text."),
+        ("get_budget_status","Month-to-date budget usage and projections through the latest transaction, plus up to five suggested limits. Amounts in cents."),
+        ("get_goal_progress","Saved goal projections, monthly savings gaps and emergency fund coverage as of today. Amounts in cents."),
+    ]{
+        definitions.as_array_mut().expect("tool array").push(json!({
+            "name":name,"description":description,"annotations":{"readOnlyHint":true},
+            "inputSchema":{"type":"object","additionalProperties":false,"properties":{
+                "limit":{"type":"integer","minimum":1,"maximum":100,"default":25},
+                "offset":{"type":"integer","minimum":0,"default":0,"description":"Use next_offset from the previous page."}
+            }}
+        }));
+    }
+    definitions
 }
 
 fn call_tool(
@@ -501,12 +525,125 @@ fn call_tool(
         "get_net_worth" => tool_get_net_worth(db),
         "get_recurring_and_anomalies" => tool_get_recurring_and_anomalies(db, args),
         "get_review_queue" => tool_get_review_queue(db, args),
+        "list_statements"
+        | "list_transfers"
+        | "list_purchase_reviews"
+        | "get_budget_status"
+        | "get_goal_progress" => {
+            let page = Page::parse(args)?;
+            read_page(db, config, tool_name, page).map_err(|e| e.to_string())
+        }
         "classify_transaction" => tool_classify_transaction(db, args),
         "run_categorization" => tool_run_categorization(db, config, args),
         "get_ai_and_learning_status" => {
             ai_and_learning_status_json(db, config).map_err(|e| e.to_string())
         }
         other => Err(format!("Unknown tool: {}", other)),
+    }
+}
+
+struct Page {
+    limit: usize,
+    offset: usize,
+}
+
+impl Page {
+    fn parse(args: &Value) -> std::result::Result<Self, String> {
+        let mut page = Self {
+            limit: 25,
+            offset: 0,
+        };
+        for (key, value) in args.as_object().ok_or("Invalid arguments")? {
+            let n = value
+                .as_i64()
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| format!("Invalid '{key}': expected non-negative integer"))?;
+            match key.as_str() {
+                "limit" if (1..=100).contains(&n) => page.limit = n,
+                "offset" => page.offset = n,
+                _ => {
+                    return Err(
+                        "Invalid arguments: use limit (1–100) and offset (0 or more)".into(),
+                    )
+                }
+            }
+        }
+        Ok(page)
+    }
+
+    fn collect(&self, items: impl Iterator<Item = Value>) -> Value {
+        self.finish(items.skip(self.offset).take(self.limit + 1).collect())
+    }
+
+    fn finish(&self, mut items: Vec<Value>) -> Value {
+        let next = (items.len() > self.limit).then(|| self.offset + self.limit);
+        items.truncate(self.limit);
+        json!({"items":items,"next_offset":next})
+    }
+}
+
+fn read_page(db: &Database, config: &AppConfig, name: &str, page: Page) -> Result<Value> {
+    use crate::analytics::insights::{compute_budget_status, suggest_budgets};
+    use crate::db::purchases::PurchaseReason;
+    match name{
+        "list_statements"=>{
+            let mut stmt=db.conn().prepare(
+                "SELECT s.id,s.account_id,s.period_start,s.period_end,s.reconciled,count(t.id)
+                 FROM statements s LEFT JOIN transactions t ON t.statement_id=s.id
+                 GROUP BY s.id ORDER BY s.period_end DESC,s.id DESC LIMIT ?1 OFFSET ?2")?;
+            let rows=stmt.query_map([(page.limit+1) as i64,page.offset as i64],|r|Ok(json!({
+                "statement_id":r.get::<_,i64>(0)?,"account_id":r.get::<_,i64>(1)?,
+                "start_date":r.get::<_,String>(2)?,"end_date":r.get::<_,String>(3)?,
+                "reconciled_at_import":r.get::<_,bool>(4)?,"transaction_count":r.get::<_,i64>(5)?
+            })))?;
+            Ok(page.finish(rows.collect::<rusqlite::Result<_>>()?))
+        }
+        "list_transfers"=>{
+            let mut stmt=db.conn().prepare(
+                "SELECT t.id,t.account_id,t.txn_date,t.amount_cents,t.transfer_group_id,
+                        (SELECT min(p.id) FROM transactions p WHERE p.transfer_group_id=t.transfer_group_id AND p.id!=t.id)
+                 FROM transactions t LEFT JOIN categories c ON c.id=t.category_id
+                 WHERE t.transfer_group_id IS NOT NULL OR c.kind='transfer'
+                 ORDER BY t.txn_date DESC,t.id DESC LIMIT ?1 OFFSET ?2")?;
+            let rows=stmt.query_map([(page.limit+1) as i64,page.offset as i64],|r|Ok(json!({
+                "transaction_id":r.get::<_,i64>(0)?,"account_id":r.get::<_,i64>(1)?,
+                "date":r.get::<_,String>(2)?,"amount_cents":r.get::<_,i64>(3)?,
+                "group_id":r.get::<_,Option<String>>(4)?,"other_entry_id":r.get::<_,Option<i64>>(5)?
+            })))?;
+            Ok(page.finish(rows.collect::<rusqlite::Result<_>>()?))
+        }
+        "list_purchase_reviews"=>Ok(page.collect(db.purchases_over_50()?.into_iter().map(|p|{
+            let status=match p.reason{None=>"pending",Some(PurchaseReason::Impulse)=>"impulse",Some(PurchaseReason::Justified(_))=>"justified"};
+            json!({"transaction_id":p.id,"date":p.date,"merchant":p.merchant,"spent_cents":p.spent_cents,"status":status,"needs_category":p.needs_category})
+        }))),
+        "get_budget_status"=>{
+            let as_of=latest_ledger_date_or_today(db);
+            let mut data=page.collect(compute_budget_status(db,as_of,None,false)?.into_iter().map(|s|json!(s)));
+            data["as_of"]=json!(as_of);
+            data["suggestions"]=json!(suggest_budgets(db,as_of,5)?);
+            Ok(data)
+        }
+        "get_goal_progress"=>{
+            let today=Local::now().date_naive();
+            let nw=compute_net_worth(db)?;
+            let essential=compute_burn(db,&BurnWindow::default())?.essential_monthly_cents;
+            let savings=compute_cash_flow(db,essential)?.trailing_12m_avg_monthly_savings_cents;
+            let months=config.emergency_fund_months.unwrap_or(3).clamp(1,12);
+            let mut data=page.collect(db.list_goals()?.into_iter().map(|mut g|{
+                g.monthly_contribution_cents=savings;
+                let p=crate::advisor::projection::project_goal(&g,nw.current_net_worth_cents,savings,today);
+                json!({"goal_id":g.id,"name":g.name,"target_cents":p.target_cents,"target_date":p.target_date,
+                    "required_monthly_cents":p.required_monthly_pmt_cents,"monthly_gap_cents":p.monthly_gap_cents,
+                    "assumed_monthly_cents":p.current_monthly_savings_cents,"on_track":p.on_track})
+            }));
+            data["as_of"]=json!(today);
+            data["net_worth_cents"]=json!(nw.current_net_worth_cents);
+            data["trailing_monthly_savings_cents"]=json!(savings);
+            data["emergency_fund"]=json!({"target_months":months,"liquid_cents":nw.liquid_assets_cents,
+                "target_cents":essential*i64::from(months),"covered_months":(essential>0).then(||nw.liquid_assets_cents as f64/essential as f64)});
+            Ok(data)
+        }
+        _=>Err(crate::error::FinanceError::Validation("Unknown tool".into())),
     }
 }
 
@@ -632,7 +769,28 @@ fn tool_get_spending_summary(db: &Database, args: &Value) -> std::result::Result
     };
 
     let analysis = compute_detailed_spending_analysis(db, &filter).map_err(|e| e.to_string())?;
-    serde_json::to_value(&analysis).map_err(|e| e.to_string())
+    let mut payload = serde_json::to_value(&analysis).map_err(|e| e.to_string())?;
+    use crate::analytics::spending::per_days;
+    payload["previous_daily_avg_cents"] = json!(per_days(
+        analysis.breakdown.prev_total_spend_cents,
+        analysis.cumulative_previous.len(),
+        1
+    ));
+    if let Some(rows) = payload["breakdown"]["merchants"].as_array_mut() {
+        for (row, m) in rows.iter_mut().zip(&analysis.breakdown.merchants) {
+            row["pace_30d_cents"] = json!(per_days(
+                m.spend_cents,
+                analysis.cumulative_current.len(),
+                30
+            ));
+            row["previous_pace_30d_cents"] = json!(per_days(
+                m.prev_window_spend_cents,
+                analysis.cumulative_previous.len(),
+                30
+            ));
+        }
+    }
+    Ok(payload)
 }
 
 fn tool_query_transactions(db: &Database, args: &Value) -> std::result::Result<Value, String> {
@@ -1329,7 +1487,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_tools_list_exposes_all_eleven_tools() {
+    fn mcp_tools_list_exposes_all_tools() {
         let (db, cfg, _tmp) = setup_test_env();
         let req = json!({
             "jsonrpc": "2.0",
@@ -1339,7 +1497,7 @@ mod tests {
         });
         let resp = handle_mcp_request(&db, &cfg, &req).unwrap();
         let tools = resp["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 16);
 
         let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
         for expected in [
@@ -1351,6 +1509,11 @@ mod tests {
             "get_net_worth",
             "get_recurring_and_anomalies",
             "get_review_queue",
+            "list_statements",
+            "list_transfers",
+            "list_purchase_reviews",
+            "get_budget_status",
+            "get_goal_progress",
             "classify_transaction",
             "run_categorization",
             "get_ai_and_learning_status",
@@ -1360,6 +1523,59 @@ mod tests {
                 "Expected tool '{}' in tools/list",
                 expected
             );
+        }
+    }
+
+    #[test]
+    fn paged_tools_are_read_only_and_reject_invalid_page_arguments() {
+        let (db, cfg, _tmp) = setup_test_env();
+        for name in [
+            "list_statements",
+            "list_transfers",
+            "list_purchase_reviews",
+            "get_budget_status",
+            "get_goal_progress",
+        ] {
+            let result = call_tool(&db, &cfg, name, &json!({})).unwrap();
+            assert_eq!(result["items"], json!([]));
+            assert!(result["next_offset"].is_null());
+            for bad in [
+                json!({"limit":0}),
+                json!({"limit":101}),
+                json!({"offset":-1}),
+                json!({"delete":true}),
+            ] {
+                assert!(call_tool(&db, &cfg, name, &bad).is_err());
+            }
+        }
+        let acc = db
+            .upsert_account("Example", AccountType::Chequing, "1111", None, "CAD")
+            .unwrap();
+        for i in 0..4 {
+            let id = insert_txn(
+                &db,
+                acc.id,
+                "2025-05-10",
+                -12000,
+                "Store",
+                "Store",
+                None,
+                None,
+                CategorySource::User,
+                false,
+                None,
+                &format!("page-{i}"),
+            );
+            if i < 2 {
+                db.set_transaction_transfer_group(id, Some("pair")).unwrap();
+            }
+        }
+        for name in ["list_transfers", "list_purchase_reviews"] {
+            let first = call_tool(&db, &cfg, name, &json!({"limit":1})).unwrap();
+            assert_eq!(first["next_offset"], 1);
+            let second = call_tool(&db, &cfg, name, &json!({"limit":1,"offset":1})).unwrap();
+            assert_ne!(first["items"], second["items"]);
+            assert!(second["next_offset"].is_null());
         }
     }
 
@@ -1426,6 +1642,7 @@ mod tests {
         assert_eq!(payload["essential_cents"], 12_000);
         assert_eq!(payload["discretionary_cents"], 4_500);
         assert_eq!(payload["txn_count"], 2);
+        assert!(payload["breakdown"]["merchants"][0]["pace_30d_cents"].is_number());
         assert_eq!(payload["weekday_spending"].as_array().unwrap().len(), 7);
 
         // Filter to essential only

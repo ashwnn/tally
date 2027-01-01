@@ -87,6 +87,18 @@ Tally has no account, no telemetry, and no cloud service of its own. Different a
 | Exported backups (`.tally.enc`) | Encrypted with ChaCha20-Poly1305 under a key derived from your passphrase with Argon2. Portable across machines — anyone with the file and passphrase can restore it, so store both carefully. |
 | MCP tool output | Depends entirely on the MCP client you connect. |
 
+### Asking about your finances over MCP
+
+| Question | Read-only tool |
+|---|---|
+| Which statement periods did I import? | `list_statements` (reconciliation is as of import) |
+| Which card payments have both sides? | `list_transfers` (follow `other_entry_id`; null means no linked partner) |
+| Which purchases over $50 need reflection? | `list_purchase_reviews` (status only, no reason text) |
+| Am I likely to exceed my limits? | `get_budget_status` (latest transaction date, plus suggestions) |
+| How much more should I save? | `get_goal_progress` (today, including emergency fund coverage) |
+
+These tools return `items` and `next_offset`. Pass `limit` (1–100, default 25) and the previous `next_offset` as `offset` until it is null. Amounts are in cents. `get_spending_summary` also reports the previous daily average and each merchant's current and previous 30-day pace, using equal-length windows. A pace is a projection, not an additional expense.
+
 ### MCP data-sharing caveats
 
 The MCP server transport is local stdio and Tally never opens a network port for it. However:

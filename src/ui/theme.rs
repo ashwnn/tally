@@ -92,13 +92,41 @@ pub(super) fn icon(text: &str) -> RichText {
         .size(18.)
 }
 
+pub(super) fn hover_fill(ui: &Ui, response: &egui::Response) -> Color32 {
+    let level = ui.ctx().animate_bool_with_time(
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+        ui.ctx().global_style().animation_time.min(0.11),
+    );
+    if response.is_pointer_button_down_on() {
+        ui.visuals().widgets.active.weak_bg_fill
+    } else {
+        ui.visuals()
+            .widgets
+            .hovered
+            .weak_bg_fill
+            .gamma_multiply(level)
+    }
+}
+
+pub(super) fn quiet_button(ui: &mut Ui, button: egui::Button<'_>) -> egui::Response {
+    let background = ui.painter().add(egui::Shape::Noop);
+    let response = ui.add(button.fill(Color32::TRANSPARENT).stroke(Stroke::NONE));
+    ui.painter().set(
+        background,
+        egui::Shape::rect_filled(response.rect, 8., hover_fill(ui, &response)),
+    );
+    response
+}
+
 pub(super) fn tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
     let color = if selected {
         ui.visuals().text_color()
     } else {
         subtle_text_color(ui.visuals().dark_mode)
     };
-    let response = ui.add(
+    let response = quiet_button(
+        ui,
         egui::Button::new(RichText::new(label).color(color).size(14.))
             .frame_when_inactive(false)
             .min_size(Vec2::new(0., 36.)),
@@ -152,6 +180,7 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         egui::Visuals::light()
     };
 
+    visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     if dark_mode {
         visuals.panel_fill = Color32::from_rgb(18, 20, 25);
         visuals.window_fill = Color32::from_rgb(25, 27, 33);

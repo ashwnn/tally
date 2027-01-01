@@ -135,6 +135,8 @@ pub struct AppConfig {
     #[serde(default)]
     pub light_mode: bool,
     #[serde(default)]
+    pub reduce_motion: bool,
+    #[serde(default)]
     pub emergency_fund_months: Option<u8>,
 }
 
@@ -174,6 +176,7 @@ impl AppConfig {
             llama_threads: None,
             auto_start_llama_server: default_auto_start_llama_server(),
             light_mode: false,
+            reduce_motion: false,
             emergency_fund_months: None,
         }
     }
@@ -343,6 +346,7 @@ mod tests {
         assert!(cfg.auto_start_llama_server);
         assert_eq!(cfg.llama_endpoint_url(), "http://127.0.0.1:11435");
         assert!(!cfg.light_mode);
+        assert!(!cfg.reduce_motion);
     }
 
     #[test]
@@ -351,9 +355,11 @@ mod tests {
         let dir = tmp.path().to_path_buf();
         let mut cfg = AppConfig::from_data_dir(dir.clone());
         cfg.light_mode = true;
+        cfg.reduce_motion = true;
         cfg.save().unwrap();
         let reloaded = AppConfig::load_or_default(Some(dir.clone())).unwrap();
         assert!(reloaded.light_mode);
+        assert!(reloaded.reduce_motion);
 
         // Stored paths pointing into a different data dir get reset into the resolved one.
         let other = tempfile::tempdir().unwrap();

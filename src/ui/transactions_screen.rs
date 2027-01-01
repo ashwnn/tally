@@ -45,6 +45,7 @@ pub(super) struct SpendingScope {
 #[derive(Default)]
 pub struct TransactionsState {
     pub detail: Option<i64>,
+    pub pending_delete: Option<i64>,
     pub(super) spending_scope: Option<SpendingScope>,
     pub search: String,
     pub account_filter: Option<i64>,
@@ -73,23 +74,27 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let categories = app.db.list_categories().unwrap_or_default();
     let cat_map = app.db.category_display_map().unwrap_or_default();
 
-    // Filter toolbar — wraps cleanly from 960x640 up to 1920x1080
+    if !accounts.is_empty() {
+        ui.collapsing("Rename accounts", |ui| {
+            super::accounts::editor(app, ui, &accounts)
+        });
+    }
     ui.horizontal_wrapped(|ui| {
-        ui.label("Search:");
         ui.add(
             egui::TextEdit::singleline(&mut app.txns_state.search)
-                .hint_text("merchant, description, notes…")
-                .desired_width(180.0),
+                .hint_text("Search transactions…")
+                .desired_width(200.0),
         );
 
         let acc_label = app
             .txns_state
             .account_filter
             .and_then(|id| accounts.iter().find(|a| a.id == id))
-            .map(|a| a.nickname.clone())
+            .map(|a| super::accounts::name(a, &accounts))
             .unwrap_or_else(|| "All Accounts".into());
         egui::ComboBox::from_id_salt("txn_acc_filter")
             .width(145.0)
+            .truncate()
             .selected_text(acc_label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut app.txns_state.account_filter, None, "All Accounts");
@@ -97,7 +102,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     ui.selectable_value(
                         &mut app.txns_state.account_filter,
                         Some(a.id),
-                        &a.nickname,
+                        super::accounts::name(a, &accounts),
                     );
                 }
             });
@@ -109,6 +114,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             .unwrap_or_else(|| "All Categories".into());
         egui::ComboBox::from_id_salt("txn_cat_filter")
             .width(160.0)
+            .truncate()
             .selected_text(cat_label)
             .show_ui(ui, |ui| {
                 ui.selectable_value(&mut app.txns_state.category_filter, None, "All Categories");
@@ -128,14 +134,40 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 "Spending only".to_owned()
             };
             status_badge(ui, &label, theme_accent(ACCENT_BLUE, dark));
-            ui.checkbox(&mut scope.exclude_one_offs, "Hide one-offs");
+            if ui
+                .checkbox(&mut scope.exclude_one_offs, "Hide one-offs")
+                .changed()
+                && scope.exclude_one_offs
+            {
+                app.txns_state.only_one_offs = false;
+            }
             if app.txns_state.category_filter.is_some() {
                 scope.uncategorized = false;
             }
-        } else {
-            ui.checkbox(&mut app.txns_state.exclude_transfers, "Hide Transfers");
         }
-        ui.checkbox(&mut app.txns_state.only_one_offs, "One-offs only");
+        let filters = match (
+            app.txns_state.exclude_transfers,
+            app.txns_state.only_one_offs,
+        ) {
+            (false, false) => "More filters",
+            (true, false) => "Transfers hidden",
+            (false, true) => "One-offs only",
+            (true, true) => "One-offs · no transfers",
+        };
+        ui.menu_button(filters, |ui| {
+            if app.txns_state.spending_scope.is_none() {
+                ui.checkbox(&mut app.txns_state.exclude_transfers, "Hide transfers");
+            }
+            if ui
+                .checkbox(&mut app.txns_state.only_one_offs, "One-offs only")
+                .changed()
+                && app.txns_state.only_one_offs
+            {
+                if let Some(scope) = &mut app.txns_state.spending_scope {
+                    scope.exclude_one_offs = false;
+                }
+            }
+        });
 
         if let Some(mid) = app.txns_state.merchant_filter {
             let name = app
@@ -188,7 +220,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             app.txns_state.spending_scope = None;
         }
 
-        if ui.button("Undo Last Edit").clicked() {
+        if ui
+            .small_button("Undo")
+            .on_hover_text("Undo last category edit")
+            .clicked()
+        {
             match app.db.undo_last_category_edit() {
                 Ok(Some(msg)) => {
                     app.set_toast(msg, false);
@@ -247,20 +283,28 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         rows.retain(|r| ids.contains(&r.txn.id));
         rows.truncate(TXN_ROW_LIMIT);
     }
-    let total_net: i64 = rows.iter().map(|r| r.txn.amount_cents).sum();
+    if rows.is_empty() {
+        if accounts.is_empty() {
+            ui.label("Import a statement to see your transactions here.");
+            if ui.button("Add statements").clicked() {
+                app.active_screen = super::Screen::Import;
+            }
+        } else {
+            ui.label("No matching transactions. Try another search or clear your filters.");
+        }
+        return;
+    }
     ui.add(
         egui::Label::new(
             RichText::new(if rows.len() >= TXN_ROW_LIMIT {
                 format!(
-                    "Showing the latest {} transactions (narrow the filters to see older rows)  •  Net sum of shown: {}",
+                    "Latest {} transactions · Narrow your search to find older entries.",
                     rows.len(),
-                    format_cents(total_net)
                 )
             } else {
                 format!(
-                    "Showing {} transactions  •  Net sum: {}",
+                    "{} transactions  ·  Select a row for details or change its category here.",
                     rows.len(),
-                    format_cents(total_net)
                 )
             })
             .size(12.0)
@@ -278,16 +322,17 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let compact = avail_w < 890.0;
 
     let mut render_table = |ui: &mut Ui| {
+        ui.style_mut().interaction.selectable_labels = false;
         TableBuilder::new(ui)
             .striped(true)
+            .sense(egui::Sense::click())
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
             .column(Column::exact(if compact { 76.0 } else { 82.0 })) // Date
-            .column(Column::exact(if compact { 84.0 } else { 122.0 })) // Account
+            .column(Column::exact(if compact { 133.0 } else { 178.0 }).clip(true)) // Account
             .column(Column::remainder().clip(true)) // Merchant / Description
             .column(Column::exact(if compact { 130.0 } else { 160.0 })) // Category
-            .column(Column::exact(if compact { 74.0 } else { 84.0 })) // Amount
-            .column(Column::exact(78.0)) // Source / Conf
-            .column(Column::exact(80.0)) // Actions
+            .column(Column::exact(if compact { 90.0 } else { 110.0 })) // Amount
+            .column(Column::exact(80.0))
             .max_scroll_height(avail_h)
             .header(24.0, |mut header| {
                 header.col(|ui| {
@@ -305,12 +350,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 header.col(|ui| {
                     ui.strong("Amount");
                 });
-                header.col(|ui| {
-                    ui.strong("Confidence");
-                });
-                header.col(|ui| {
-                    ui.strong("Actions");
-                });
+                header.col(|_| {});
             })
             .body(|body| {
                 body.rows(39.0, rows.len(), |mut row| {
@@ -336,8 +376,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .on_hover_text(&source_tooltip);
                     });
                     row.col(|ui| {
-                        ui.add(egui::Label::new(&item.account_label).truncate())
-                            .on_hover_text(&source_tooltip);
+                        if let Some(a) = accounts.iter().find(|a| a.id == t.account_id) {
+                            super::accounts::label(ui, a, &accounts);
+                        } else {
+                            ui.label(super::accounts::short_name(&item.account_label));
+                        }
                     });
                     row.col(|ui| {
                         let display = item
@@ -345,30 +388,42 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .as_deref()
                             .filter(|s| !s.is_empty())
                             .unwrap_or(&t.clean_description);
+                        let mut notes = Vec::new();
                         if item.split_count > 0 {
-                            status_badge(
-                                ui,
-                                &format!("{} splits", item.split_count),
-                                theme_accent(ACCENT_BLUE, dark),
-                            );
+                            notes.push(format!("{} splits", item.split_count));
                         }
                         if t.transfer_group_id.is_some() {
-                            status_badge(ui, "XFER", subtle_col);
+                            notes.push("Transfer".into());
                         }
                         if t.is_one_off {
-                            status_badge(ui, "1-OFF", theme_accent(WARN_AMBER, dark));
+                            notes.push("One-off".into());
                         }
-                        if ui
-                            .add(
-                                egui::Button::new(display)
-                                    .frame_when_inactive(false)
-                                    .truncate(),
-                            )
-                            .on_hover_text(&source_tooltip)
-                            .clicked()
-                        {
-                            detail = Some(t.id);
-                        }
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 0.;
+                            let note_height = if notes.is_empty() {
+                                0.
+                            } else {
+                                ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(11.)))
+                            };
+                            let height = ui.text_style_height(&egui::TextStyle::Body) + note_height;
+                            ui.add_space(((ui.available_height() - height) * 0.5).max(0.));
+                            if ui
+                                .add(
+                                    egui::Label::new(display)
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                )
+                                .on_hover_text(&source_tooltip)
+                                .clicked()
+                            {
+                                detail = Some(t.id);
+                            }
+                            if !notes.is_empty() {
+                                let note =
+                                    RichText::new(notes.join(" · ")).size(11.).color(subtle_col);
+                                ui.add(egui::Label::new(note).truncate());
+                            }
+                        });
                     });
                     row.col(|ui| {
                         if item.split_count > 0 {
@@ -380,7 +435,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         }
                     });
                     row.col(|ui| {
-                        let color = if t.amount_cents < 0 {
+                        let color = if t.transfer_group_id.is_some() {
+                            subtle_col
+                        } else if t.amount_cents < 0 {
                             theme_accent(SPEND_RED, dark)
                         } else {
                             theme_accent(INCOME_GREEN, dark)
@@ -392,34 +449,21 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                     .color(color),
                             )
                             .truncate(),
-                        );
-                    });
-                    row.col(|ui| {
-                        let badge_color = if t.needs_review {
-                            theme_accent(WARN_AMBER, dark)
-                        } else if t.confidence >= 0.85 {
-                            theme_accent(INCOME_GREEN, dark)
-                        } else {
-                            subtle_col
-                        };
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(format!(
-                                    "{} {:.0}%",
-                                    t.category_source,
-                                    t.confidence * 100.0
-                                ))
-                                .size(11.0)
-                                .color(badge_color),
-                            )
-                            .truncate(),
-                        );
+                        )
+                        .on_hover_text(format_cents(t.amount_cents));
                     });
                     row.col(|ui| {
                         if ui.button("Details").clicked() {
                             detail = Some(t.id);
                         }
                     });
+                    if row
+                        .response()
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        detail = Some(t.id);
+                    }
                 });
             });
     };
@@ -722,12 +766,18 @@ fn category_picker(
 
 pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
     let id = egui::Id::unique("transaction_detail");
-    let progress = ctx.animate_bool_with_time(
-        id.with("open"),
-        app.txns_state.detail.is_some(),
-        ctx.global_style().animation_time,
-    );
+    let progress = if app.config.reduce_motion {
+        1.
+    } else {
+        ctx.animate_bool_with_time_and_easing(
+            id.with("open"),
+            app.txns_state.detail.is_some(),
+            0.22,
+            egui::emath::easing::cubic_out,
+        )
+    };
     let Some(txn_id) = app.txns_state.detail else {
+        app.txns_state.pending_delete = None;
         return;
     };
     let Ok(Some(t)) = app.db.get_transaction(txn_id) else {
@@ -736,12 +786,11 @@ pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
     };
     let categories = app.db.list_categories().unwrap_or_default();
     let cat_map = app.db.category_display_map().unwrap_or_default();
-    let account = app
-        .db
-        .get_account(t.account_id)
-        .ok()
-        .flatten()
-        .map(|a| a.nickname)
+    let accounts = app.db.list_accounts().unwrap_or_default();
+    let account = accounts
+        .iter()
+        .find(|a| a.id == t.account_id)
+        .map(|a| super::accounts::name(a, &accounts))
         .unwrap_or_default();
     let merchant = t
         .merchant_id
@@ -755,6 +804,7 @@ pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
     let mut open_rule: Option<(String, Option<i64>)> = None;
 
     let mut close = false;
+    let mut delete = false;
     let screen = ctx.content_rect();
     let area = egui::Modal::default_area(id)
         .anchor(
@@ -764,6 +814,7 @@ pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
         .constrain(false);
     let response = egui::Modal::new(id)
         .area(area)
+        .backdrop_color(Color32::from_black_alpha((100. * progress) as u8))
         .frame(
             egui::Frame::new()
                 .fill(ctx.global_style().visuals.window_fill)
@@ -785,6 +836,31 @@ pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
                 ui.label(format!("{}  ·  {account}", t.txn_date.format("%b %-d, %Y")));
                 ui.label(RichText::new(&t.raw_description).color(subtle_text_color(app.dark_mode)));
                 ui.separator();
+                if app.txns_state.pending_delete == Some(txn_id) {
+                    ui.strong("Permanently delete this transaction?");
+                    ui.label(
+                        "This also removes its splits and purchase reason. \
+                        The original statement and closing balance stay unchanged. \
+                        You can’t undo this.",
+                    );
+                    if t.transfer_group_id.is_some() {
+                        ui.label(
+                            "Only this entry will be deleted. The other side, \
+                            if present, will stay marked as a transfer.",
+                        );
+                    }
+                    ui.horizontal(|ui| {
+                        if ui.button("Cancel").clicked() {
+                            app.txns_state.pending_delete = None;
+                        }
+                        let confirm = egui::Button::new(
+                            RichText::new("Delete permanently").color(Color32::WHITE),
+                        )
+                        .fill(Color32::from_rgb(168, 42, 52));
+                        delete = ui.add_enabled(!app.is_background_busy(), confirm).clicked();
+                    });
+                    return;
+                }
                 ui.strong("Category");
                 if splits.is_empty() {
                     if let Some(category) = category_picker(ui, &t, &cat_map, &categories) {
@@ -844,14 +920,35 @@ pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
                 if ui.button("Create rule").clicked() {
                     open_rule = Some((merchant, t.category_id));
                 }
+                ui.separator();
+                let danger = theme_accent(SPEND_RED, app.dark_mode);
+                let button = egui::Button::new(RichText::new("Delete transaction…").color(danger));
+                if ui
+                    .add_enabled(!app.is_background_busy(), button)
+                    .on_disabled_hover_text("Wait for the current job to finish.")
+                    .clicked()
+                {
+                    app.txns_state.pending_delete = Some(txn_id);
+                }
             });
         });
+    if delete {
+        match app.db.delete_transaction(&t) {
+            Ok(()) => {
+                app.mark_dirty();
+                app.set_toast("Transaction deleted", false);
+                close = true;
+            }
+            Err(e) => app.set_toast(format!("Could not delete transaction: {e}"), true),
+        }
+    }
     if open_split.is_some() || open_rule.is_some() {
         close = true;
         app.active_screen = super::Screen::Transactions;
     }
     if close || response.should_close() {
         app.txns_state.detail = None;
+        app.txns_state.pending_delete = None;
     }
     if let Some((txn_id, val)) = toggle_one_off {
         match app.db.set_transaction_one_off(txn_id, val) {
@@ -1034,6 +1131,47 @@ mod tests {
     }
 
     #[test]
+    fn merchant_and_transfer_note_show_a_hand_cursor() {
+        let mut app = make_test_app();
+        let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
+        let mut render = |events| {
+            let mut frame = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(960., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            frame.textures_delta.clear();
+            frame
+        };
+        let layout = render(vec![]);
+        for label in ["Very Long Artisan", "Transfer"] {
+            let pos = layout
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text().starts_with(label) => {
+                        Some(t.pos + egui::vec2(6., 6.))
+                    }
+                    _ => None,
+                })
+                .expect("merchant cell text");
+            let frame = render(vec![egui::Event::PointerMoved(pos)]);
+            assert_eq!(
+                frame.platform_output.cursor_icon,
+                egui::CursorIcon::PointingHand,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
     fn transactions_screen_renders_cleanly_across_resolutions() {
         let mut app = make_test_app();
         app.txns_state.rule_modal_open = true;
@@ -1077,14 +1215,7 @@ mod tests {
                 |ui| app.render_ui(ui),
             );
             output.textures_delta.clear();
-            for label in [
-                "Merchant",
-                "Category",
-                "Amount",
-                "Confidence",
-                "Actions",
-                "Details",
-            ] {
+            for label in ["Merchant", "Category", "Amount", "Account", "Details"] {
                 assert!(
                     output.shapes.iter().any(|shape| {
                         matches!(&shape.shape, egui::Shape::Text(text)

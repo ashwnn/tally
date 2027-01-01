@@ -127,8 +127,8 @@ impl Default for GoalsScreenState {
             advisor_rx: None,
             loaded: false,
             goal_id: 0,
-            goal_name: "Financial Independence Milestone".into(),
-            target_dollars: 250_000.0,
+            goal_name: "My first goal".into(),
+            target_dollars: 10_000.0,
             target_year: now.year() + 5,
             pending_asset_delete: None,
             target_month: now.month(),
@@ -271,7 +271,7 @@ fn goal_summary(
     proj: &crate::advisor::projection::GoalProjection,
 ) {
     ui.add_space(10.);
-    ui.label("Net worth");
+    ui.label("Net worth  ·  what you own minus what you owe");
     ui.label(display(format_cents(nw.current_net_worth_cents), 36.));
     ui.label(format!(
         "{} assets  ·  {} debt",
@@ -285,7 +285,7 @@ fn goal_summary(
     ));
     progress(ui, nw.current_net_worth_cents, proj.target_cents);
     ui.label(format!(
-        "Average saved per month (trailing 12 months): {}",
+        "Average saved per month (up to 12 months of history): {}",
         format_cents(proj.current_monthly_savings_cents)
     ));
     if nw.current_net_worth_cents >= proj.target_cents {
@@ -351,7 +351,13 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 assumptions: Default::default(),
             });
         }
-        edit_goal |= ui.button("Edit goal").clicked();
+        edit_goal |= ui
+            .button(if state.goal_id == 0 {
+                "Set target and date"
+            } else {
+                "Edit goal"
+            })
+            .clicked();
     });
     if app
         .goals_state
@@ -442,7 +448,14 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .id_salt("goals_screen_vscroll")
         .show(ui, |ui| {
+            if active_goal.id==0{
+                ui.label("Unsaved example. Choose a target net worth and date to see how much to save each month.");
+            }
             goal_summary(ui, &nw, &active_goal.name, &proj);
+            if proj.monthly_gap_cents>0 && ui.link("Find room in your spending habits").clicked(){
+                app.spending_state.active_tab=super::spending_screen::SpendingSubTab::Habits;
+                app.active_screen=super::Screen::Spending;
+            }
             emergency_fund(app, ui, nw.liquid_assets_cents, essential);
 
             ui.add_space(12.0);
