@@ -59,6 +59,12 @@ directories = "5.0"
 log = "0.4"
 env_logger = "0.11"
 
+# Keep wgpu-hal and gpu-allocator on the same Windows bindings version. Without
+# this, Cargo can select windows 0.61 for gpu-allocator while wgpu-hal uses 0.62.
+[target.'cfg(windows)'.dependencies]
+windows = "0.62"
+windows-core = { version = "0.62", features = ["std"] }
+
 [dev-dependencies]
 insta = { version = "1.41", features = ["json", "yaml", "redactions"] }
 png = "0.18"
