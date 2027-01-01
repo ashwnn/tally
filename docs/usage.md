@@ -14,7 +14,10 @@ Or run the compiled release binary directly (`target/release/tally` / `target\re
 
 ```bash
 # Import one or more RBC PDF / Amex CSV statements
-tally import path/to/Amex_Statement.csv path/to/SAVINGS_1234.pdf
+tally import path/to/Amex_card-1234_Statement.csv path/to/SAVINGS_1234.pdf
+
+# Import an Amex export with no account digits into an existing Amex card (ID 42)
+tally import --account 42 path/to/Amex_Statement.csv
 
 # List transactions or filter the review queue
 tally list --limit 50

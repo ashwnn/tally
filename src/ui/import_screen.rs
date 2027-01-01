@@ -33,6 +33,7 @@ pub enum ImportEntryStatus {
         candidates: Vec<(String, f32)>,
         selected_parser: String,
         selected_account_id: Option<i64>,
+        account_required: bool,
     },
     Error(String),
 }
@@ -373,7 +374,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                     candidates,
                                     selected_parser,
                                     selected_account_id,
+                                    account_required,
                                 } => {
+                                    if *account_required {
+                                        ui.label("Select an existing Amex card, or add the card digits to the filename (for example, amex_card-1234.csv) and upload it again.");
+                                    }
                                     let cand_str: Vec<String> = candidates
                                         .iter()
                                         .map(|(n, s)| format!("{} ({:.0}%)", n, s * 100.0))
@@ -410,12 +415,15 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                         egui::ComboBox::from_id_salt(format!("acc_pick_{}", idx))
                                             .selected_text(acc_label)
                                             .show_ui(ui, |ui| {
-                                                ui.selectable_value(
-                                                    selected_account_id,
-                                                    None,
-                                                    "Auto-detect from file",
-                                                );
-                                                for a in &accounts {
+                                                if !*account_required {
+                                                    ui.selectable_value(
+                                                        selected_account_id,
+                                                        None,
+                                                        "Auto-detect from file",
+                                                    );
+                                                }
+                                                for a in accounts.iter().filter(|a| !*account_required ||
+                                                    (a.institution == "Amex" && a.account_type == crate::models::AccountType::ChargeCard)) {
                                                     ui.selectable_value(
                                                         selected_account_id,
                                                         Some(a.id),
@@ -425,7 +433,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                             });
                                         if ui
                                             .add_enabled(
-                                                !bg_busy,
+                                                !bg_busy && (!*account_required || selected_account_id.is_some()),
                                                 egui::Button::new("Re-run Parser"),
                                             )
                                             .clicked()
@@ -571,12 +579,7 @@ fn show_statement_delete_confirmation(app: &mut FinanceApp, ctx: &egui::Context)
     };
     let txn_count: i64 = app
         .db
-        .conn()
-        .query_row(
-            "SELECT COUNT(*) FROM transactions WHERE statement_id = ?1",
-            [sid],
-            |r| r.get(0),
-        )
+        .count_exclusive_statement_transactions(sid)
         .unwrap_or(0);
 
     let mut open = true;
@@ -593,7 +596,7 @@ fn show_statement_delete_confirmation(app: &mut FinanceApp, ctx: &egui::Context)
         .show(ctx, |ui| {
             ui.add(
                 egui::Label::new(format!(
-                    "Delete {} ({} to {}) and its {} transaction(s)? Categories, splits, and notes on those transactions are removed. Re-import the file to restore them.",
+                    "Delete {} ({} to {}) and its {} exclusive transaction(s)? Transactions also found on other statements are kept. Categories, splits, and notes on deleted transactions are removed.",
                     statement.original_filename,
                     statement.period_start,
                     statement.period_end,
@@ -728,13 +731,16 @@ pub fn run_import(
     let entry = match res {
         Ok(full) => match full.outcome {
             ImportOutcome::Imported(summary) => {
-                app.set_toast(
-                    format!(
-                        "Imported {} ({} new rows)",
-                        filename, summary.inserted_count
-                    ),
-                    false,
+                let mut receipt = format!(
+                    "Imported {} ({} new rows)",
+                    filename, summary.inserted_count
                 );
+                if let Some(error) = full.categorization_error {
+                    receipt.push_str(&format!(
+                        " • Categorization failed: {error}. Run Categorize to retry."
+                    ));
+                }
+                app.set_toast(receipt, false);
                 app.mark_dirty();
                 ImportLogEntry {
                     path,
@@ -760,7 +766,11 @@ pub fn run_import(
                     },
                 }
             }
-            ImportOutcome::NeedsConfirmation { candidates, .. } => {
+            ImportOutcome::NeedsConfirmation {
+                candidates,
+                account_required,
+                ..
+            } => {
                 let default_p = candidates
                     .first()
                     .map(|(n, _)| n.clone())
@@ -772,6 +782,7 @@ pub fn run_import(
                         candidates,
                         selected_parser: default_p,
                         selected_account_id: None,
+                        account_required,
                     },
                 }
             }
@@ -905,6 +916,7 @@ mod tests {
                     candidates: vec![],
                     selected_parser: "amex_csv".into(),
                     selected_account_id: None,
+                    account_required: false,
                 },
             },
         ];

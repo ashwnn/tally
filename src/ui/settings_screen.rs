@@ -294,11 +294,16 @@ fn run_backup_action(app: &mut FinanceApp, ctx: &egui::Context, action: BackupAc
         }
         BackupAction::Verify => {
             spawn_settings_job(app, ctx, "backup verification", move || {
-                let tmp =
-                    std::env::temp_dir().join(format!("lfm_verify_{}.db", uuid::Uuid::new_v4()));
-                let res = Database::restore_encrypted_backup(&path, &passphrase, &tmp)
+                let res = crate::db::private_backup_dir(&std::env::temp_dir())
+                    .map_err(crate::error::FinanceError::from)
+                    .and_then(|dir| {
+                        Database::restore_encrypted_backup(
+                            &path,
+                            &passphrase,
+                            &dir.path().join("ledger.db"),
+                        )
+                    })
                     .map_err(|e| e.to_string());
-                remove_scratch_db(&tmp);
                 SettingsJobResult::Verify(res)
             });
         }
@@ -313,15 +318,6 @@ fn validate_backup_passphrase(passphrase: &str) -> Result<(), String> {
         Err("Backup passphrase must be at least 6 characters.".into())
     } else {
         Ok(())
-    }
-}
-
-/// Removes a scratch database and its SQLite sidecar files.
-fn remove_scratch_db(path: &std::path::Path) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let mut name = path.as_os_str().to_os_string();
-        name.push(suffix);
-        let _ = std::fs::remove_file(PathBuf::from(name));
     }
 }
 

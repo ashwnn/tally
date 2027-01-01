@@ -441,6 +441,7 @@ const MAX_LLM_TEXT_CHARS: usize = 240;
 pub(crate) fn build_loopback_agent(timeout: Duration) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .proxy(None)
         .max_redirects(0)
         .http_status_as_error(false)
         .build();
@@ -518,6 +519,14 @@ fn map_ureq_err(context: &str, err: ureq::Error) -> FinanceError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_agent_never_uses_a_proxy() {
+        assert!(build_loopback_agent(Duration::from_secs(1))
+            .config()
+            .proxy()
+            .is_none());
+    }
 
     #[test]
     fn loopback_enforcement_blocks_non_loopback_hosts() {

@@ -1,4 +1,5 @@
 use super::is_likely_unlinked_transfer;
+use crate::analytics::burn::shift_year_month;
 use crate::analytics::networth::compute_liquid_assets_cents;
 use crate::db::Database;
 use crate::error::Result;
@@ -107,16 +108,35 @@ pub fn compute_cash_flow(
         })
         .collect();
 
-    let tail_start = monthly.len().saturating_sub(12);
-    let tail = &monthly[tail_start..];
+    let (first_month, last_month): (Option<String>, Option<String>) = db.conn().query_row(
+        "SELECT substr(MIN(txn_date), 1, 7), substr(MAX(txn_date), 1, 7) FROM transactions",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let (tail_start, covered_months) = match (first_month, last_month) {
+        (Some(first), Some(last)) => {
+            let mut covered = 1;
+            let mut start = last;
+            for _ in 1..12 {
+                let Some(previous) = shift_year_month(&start, -1).filter(|p| p >= &first) else {
+                    break;
+                };
+                start = previous;
+                covered += 1;
+            }
+            (start, covered)
+        }
+        _ => (String::new(), 0),
+    };
+    let tail = &monthly[monthly.partition_point(|row| row.month < tail_start)..];
 
     let trailing_12m_income_cents: i64 = tail.iter().map(|m| m.income_cents).sum();
     let trailing_12m_spending_cents: i64 = tail.iter().map(|m| m.spending_cents).sum();
     let trailing_12m_saved_cents = trailing_12m_income_cents - trailing_12m_spending_cents;
-    let trailing_12m_avg_monthly_savings_cents = if tail.is_empty() {
+    let trailing_12m_avg_monthly_savings_cents = if covered_months == 0 {
         0
     } else {
-        (trailing_12m_saved_cents as f64 / tail.len() as f64).round() as i64
+        (trailing_12m_saved_cents as f64 / f64::from(covered_months)).round() as i64
     };
     let trailing_12m_savings_rate_pct = if trailing_12m_income_cents > 0 {
         Some((trailing_12m_saved_cents as f64 / trailing_12m_income_cents as f64) * 100.0)
@@ -332,6 +352,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(view_income, 300_000);
+    }
+
+    #[test]
+    fn trailing_window_uses_ledger_months_even_when_activity_is_sparse() {
+        let db = Database::open_in_memory().unwrap();
+        assert_eq!(
+            compute_cash_flow(&db, 0)
+                .unwrap()
+                .trailing_12m_avg_monthly_savings_cents,
+            0
+        );
+        let bank = db
+            .upsert_account("Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let add = |date, amount, description| {
+            db.conn().execute(
+            "INSERT INTO transactions (account_id, txn_date, amount_cents, raw_description,
+                                       clean_description, fingerprint) VALUES (?1, ?2, ?3, ?4, ?4, ?4)",
+            rusqlite::params![bank.id, date, amount, description],
+        ).unwrap()
+        };
+        add("2024-03-31", 50_000, "Old deposit");
+        add("2024-04-01", 13_000, "Boundary deposit");
+        add("2025-01-01", -1_000, "Bookshop");
+        add("2025-03-01", -9_000, "LOC PAY");
+        let summary = compute_cash_flow(&db, 0).unwrap();
+        assert_eq!(summary.monthly.len(), 3);
+        assert_eq!(summary.trailing_12m_income_cents, 13_000);
+        assert_eq!(summary.trailing_12m_spending_cents, 1_000);
+        assert_eq!(summary.trailing_12m_avg_monthly_savings_cents, 1_000);
     }
 
     #[test]

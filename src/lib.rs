@@ -28,6 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub struct FullImportResult {
     pub outcome: ImportOutcome,
     pub cascade: Option<CascadeStats>,
+    pub categorization_error: Option<String>,
 }
 
 /// High-level end-to-end import + categorization pipeline for a file on disk.
@@ -41,13 +42,7 @@ pub fn import_and_categorize_file(
     use_ollama: bool,
 ) -> Result<FullImportResult> {
     let outcome = import_file(db, config, key, path, forced_parser, forced_account_id)?;
-    let cascade = match &outcome {
-        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => Some(
-            run_categorization_cascade(db, config, Some(&summary.inserted_txn_ids), use_ollama)?,
-        ),
-        _ => None,
-    };
-    Ok(FullImportResult { outcome, cascade })
+    Ok(categorize_import(db, config, outcome, use_ollama))
 }
 
 /// High-level end-to-end import + categorization pipeline for raw statement bytes.
@@ -71,13 +66,34 @@ pub fn import_and_categorize_bytes(
         forced_parser,
         forced_account_id,
     )?;
-    let cascade = match &outcome {
-        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => Some(
-            run_categorization_cascade(db, config, Some(&summary.inserted_txn_ids), use_ollama)?,
-        ),
-        _ => None,
+    Ok(categorize_import(db, config, outcome, use_ollama))
+}
+
+fn categorize_import(
+    db: &Database,
+    config: &AppConfig,
+    outcome: ImportOutcome,
+    use_ollama: bool,
+) -> FullImportResult {
+    let (cascade, categorization_error) = match &outcome {
+        ImportOutcome::Imported(summary) if !summary.inserted_txn_ids.is_empty() => {
+            match run_categorization_cascade(
+                db,
+                config,
+                Some(&summary.inserted_txn_ids),
+                use_ollama,
+            ) {
+                Ok(stats) => (Some(stats), None),
+                Err(error) => (None, Some(error.to_string())),
+            }
+        }
+        _ => (None, None),
     };
-    Ok(FullImportResult { outcome, cascade })
+    FullImportResult {
+        outcome,
+        cascade,
+        categorization_error,
+    }
 }
 
 /// Request entry describing a single statement file to ingest as part of a batch import.
@@ -132,6 +148,7 @@ pub struct BatchImportSummary {
     pub total_inserted_txns: usize,
     pub linked_transfers: usize,
     pub cascade: Option<CascadeStats>,
+    pub categorization_error: Option<String>,
     pub cancelled: bool,
 }
 
@@ -245,7 +262,7 @@ where
         on_event(BatchImportEvent::Categorizing {
             total_new_txns: all_inserted_txn_ids.len(),
         });
-        let cascade = run_categorization_cascade_with_progress(
+        match run_categorization_cascade_with_progress(
             db,
             config,
             Some(&all_inserted_txn_ids),
@@ -257,8 +274,10 @@ where
                     total: p.total,
                 });
             },
-        )?;
-        summary.cascade = Some(cascade);
+        ) {
+            Ok(stats) => summary.cascade = Some(stats),
+            Err(error) => summary.categorization_error = Some(error.to_string()),
+        }
     }
 
     on_event(BatchImportEvent::Finished(summary.clone()));
@@ -326,6 +345,71 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
 15 Jun 2024,16 Jun 2024,STARBUCKS COFFEE #1234,6.75,,,,,,,,CANADA,'320241670000100001'
 21 Jun 2024,22 Jun 2024,PAYMENT RECEIVED - THANK YOU,-500.00,,,,,,,,,'320241720000200002'
 "
+    }
+
+    #[test]
+    fn categorization_errors_preserve_single_and_batch_import_receipts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut cfg = AppConfig::from_data_dir(tmp.path().to_path_buf());
+        cfg.ai_backend = crate::config::AiBackendMode::Ollama;
+        cfg.ollama_url = "not a URL".into();
+        let path = tmp.path().join("amex_1008.csv");
+        let csv = make_amex_csv()
+            .lines()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("STARBUCKS COFFEE #1234", "QZXJ VQXJ #1234");
+        std::fs::write(&path, csv).unwrap();
+
+        let db = Database::open_in_memory().unwrap();
+        let first = import_and_categorize_file(&db, &cfg, None, &path, None, None, true).unwrap();
+        assert!(
+            matches!(first.outcome, ImportOutcome::Imported(ref summary) if summary.inserted_count == 1)
+        );
+        assert!(first.cascade.is_none());
+        assert!(first.categorization_error.is_some());
+        assert_eq!(db.list_statements().unwrap().len(), 1);
+        let duplicate =
+            import_and_categorize_file(&db, &cfg, None, &path, None, None, true).unwrap();
+        assert!(matches!(
+            duplicate.outcome,
+            ImportOutcome::SkippedDuplicateFile { .. }
+        ));
+        assert!(duplicate.categorization_error.is_none());
+        assert_eq!(
+            run_categorization_cascade(&db, &cfg, None, false)
+                .unwrap()
+                .total,
+            1
+        );
+
+        let db = Database::open_in_memory().unwrap();
+        let mut finished = false;
+        let batch = import_and_categorize_batch(
+            &db,
+            &cfg,
+            None,
+            &[BatchFileRequest {
+                path,
+                forced_parser: None,
+                forced_account_id: None,
+            }],
+            true,
+            None,
+            |event| {
+                if let BatchImportEvent::Finished(summary) = event {
+                    assert!(summary.categorization_error.is_some());
+                    finished = true;
+                }
+            },
+        )
+        .unwrap();
+        assert!(finished);
+        assert_eq!(batch.imported_files, 1);
+        assert_eq!(batch.error_files, 0);
+        assert!(batch.categorization_error.is_some());
+        assert_eq!(db.list_statements().unwrap().len(), 1);
     }
 
     #[test]

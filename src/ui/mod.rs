@@ -138,6 +138,7 @@ impl FinanceApp {
         key_source: KeySource,
     ) -> Self {
         let dark_mode = !config.light_mode;
+        let db_data_version = db_data_version(&db);
         let mut app = Self {
             config,
             master_key,
@@ -168,7 +169,7 @@ impl FinanceApp {
             cached_review_count: 0,
             dirty: true,
             db_revision: 0,
-            db_data_version: None,
+            db_data_version,
             upload_dialog: UploadDialogState::default(),
             bg_progress: None,
             last_batch_cascade: None,
@@ -620,6 +621,14 @@ impl FinanceApp {
         }
     }
 
+    fn refresh_for_external_writes(&mut self) {
+        if let Some(version) = db_data_version(&self.db) {
+            if self.db_data_version.replace(version) != Some(version) {
+                self.mark_dirty();
+            }
+        }
+    }
+
     /// Drives the complete application UI for one egui frame.
     /// Exposed publicly so headless visual tests can render any screen directly.
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
@@ -634,6 +643,7 @@ impl FinanceApp {
         self.poll_background_jobs(ui.ctx());
         goals_screen::poll_advisor_jobs(self);
         settings_screen::poll_settings_jobs(self);
+        self.refresh_for_external_writes();
         self.refresh_counts();
 
         // Keyboard shortcut: Ctrl+Z for Undo
@@ -758,26 +768,6 @@ impl FinanceApp {
                     });
                 });
             });
-        }
-
-        // Other ledger connections can write without updating this window's revision.
-        if matches!(
-            self.active_screen,
-            Screen::Spending | Screen::BurnAndCashFlow | Screen::Goals
-        ) {
-            if let Ok(version) = self
-                .db
-                .conn()
-                .query_row("PRAGMA data_version", [], |row| row.get(0))
-            {
-                if self
-                    .db_data_version
-                    .replace(version)
-                    .is_some_and(|old| old != version)
-                {
-                    self.mark_dirty();
-                }
-            }
         }
 
         // Main screen content with comfortable inner padding
@@ -1256,7 +1246,11 @@ fn outcome_to_log_entry(
                 statement_id,
             },
         },
-        Ok(ImportOutcome::NeedsConfirmation { candidates, .. }) => {
+        Ok(ImportOutcome::NeedsConfirmation {
+            candidates,
+            account_required,
+            ..
+        }) => {
             let default_p = candidates
                 .first()
                 .map(|(n, _)| n.clone())
@@ -1268,6 +1262,7 @@ fn outcome_to_log_entry(
                     candidates,
                     selected_parser: default_p,
                     selected_account_id: None,
+                    account_required,
                 },
             }
         }
@@ -1304,12 +1299,23 @@ fn format_batch_summary_toast(summary: &BatchImportSummary) -> String {
     if summary.error_files > 0 {
         parts.push(format!("{} error(s)", summary.error_files));
     }
+    if let Some(error) = &summary.categorization_error {
+        parts.push(format!(
+            "Categorization failed: {error}. Run Categorize to retry."
+        ));
+    }
     if let Some(ref c) = summary.cascade {
         if c.needs_review > 0 {
             parts.push(format!("{} need a category review", c.needs_review));
         }
     }
     format!("{}: {}", prefix, parts.join(" • "))
+}
+
+fn db_data_version(db: &Database) -> Option<i64> {
+    db.conn()
+        .query_row("PRAGMA data_version", [], |row| row.get(0))
+        .ok()
 }
 
 fn is_extension(path: &Path, ext: &str) -> bool {
@@ -1447,6 +1453,47 @@ mod tests {
     }
 
     #[test]
+    fn review_refreshes_on_the_first_frame_after_an_external_write() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = make_test_app(&tmp);
+        app.active_screen = Screen::Review;
+        let writer = Database::open(&app.config.db_path, Some(&app.master_key)).unwrap();
+        let account = writer
+            .upsert_account(
+                "Bank",
+                crate::models::AccountType::Chequing,
+                "1000",
+                None,
+                "CAD",
+            )
+            .unwrap();
+        writer
+            .conn()
+            .execute(
+                "INSERT INTO transactions (account_id, txn_date, amount_cents, raw_description,
+                                       clean_description, fingerprint, needs_review)
+             VALUES (?1, '2025-01-01', -100, 'Bookshop', 'Bookshop', 'review-test', 1)",
+                [account.id],
+            )
+            .unwrap();
+        let ctx = egui::Context::default();
+        let render = |app: &mut FinanceApp| {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui))
+                .textures_delta
+                .clear();
+        };
+        assert_eq!(app.cached_review_count, 0);
+        render(&mut app);
+        assert_eq!(app.cached_review_count, 1);
+        writer
+            .conn()
+            .execute("UPDATE transactions SET needs_review=0", [])
+            .unwrap();
+        render(&mut app);
+        assert_eq!(app.cached_review_count, 0);
+    }
+
+    #[test]
     fn mark_dirty_increments_db_revision() {
         let tmp = tempfile::tempdir().unwrap();
         let mut app = make_test_app(&tmp);
@@ -1514,7 +1561,7 @@ mod tests {
         let mut app = make_test_app(&tmp);
         let ctx = egui::Context::default();
 
-        let csv_path = tmp.path().join("amex_bg.csv");
+        let csv_path = tmp.path().join("amex_card-1008_bg.csv");
         std::fs::write(
             &csv_path,
             "\

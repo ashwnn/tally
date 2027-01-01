@@ -588,8 +588,8 @@ fn read_page(db: &Database, config: &AppConfig, name: &str, page: Page) -> Resul
     match name{
         "list_statements"=>{
             let mut stmt=db.conn().prepare(
-                "SELECT s.id,s.account_id,s.period_start,s.period_end,s.reconciled,count(t.id)
-                 FROM statements s LEFT JOIN transactions t ON t.statement_id=s.id
+                "SELECT s.id,s.account_id,s.period_start,s.period_end,s.reconciled,count(st.transaction_id)
+                 FROM statements s LEFT JOIN statement_transactions st ON st.statement_id=s.id
                  GROUP BY s.id ORDER BY s.period_end DESC,s.id DESC LIMIT ?1 OFFSET ?2")?;
             let rows=stmt.query_map([(page.limit+1) as i64,page.offset as i64],|r|Ok(json!({
                 "statement_id":r.get::<_,i64>(0)?,"account_id":r.get::<_,i64>(1)?,

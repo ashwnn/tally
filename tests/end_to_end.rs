@@ -32,7 +32,7 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
         &db,
         &cfg,
         Some(&key),
-        "Amex_Statement_2025-07-01.csv",
+        "Amex_card-1008_Statement_2025-07-01.csv",
         amex_bytes,
         None,
         None,
@@ -58,7 +58,7 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
         &db,
         &cfg,
         Some(&key),
-        "Amex_Statement_2025-07-01.csv",
+        "Amex_card-1008_Statement_2025-07-01.csv",
         amex_bytes,
         None,
         None,
@@ -77,23 +77,24 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
         &db,
         &cfg,
         Some(&key),
-        "Amex_Statement_2025-07-01_reexport.csv",
+        "Amex_card-1008_Statement_2025-07-01_reexport.csv",
         &overlapping,
         None,
         None,
         false,
     )
     .unwrap();
-    match third.outcome {
+    let retained_statement_id = match third.outcome {
         ImportOutcome::Imported(s) => {
             assert_eq!(
                 s.inserted_count, 0,
                 "Overlapping statement must create zero duplicates"
             );
             assert_eq!(s.skipped_duplicates, 13);
+            s.statement_id
         }
         other => panic!("Expected Imported with 0 new rows, got {:?}", other),
-    }
+    };
 
     // 2. Verify categorization cascade classified deterministic rules
     let cascade = first.cascade.unwrap();
@@ -182,6 +183,73 @@ fn full_end_to_end_pipeline_import_dedupe_analytics_advisor_and_backup() {
             .unwrap();
     assert_eq!(restored_count, 13);
     assert!(!cf.monthly.is_empty());
+
+    db.delete_statement(summary.statement_id).unwrap();
+    let retained = db
+        .query_transactions(&TransactionFilter::default())
+        .unwrap();
+    assert_eq!(retained.len(), 13);
+    assert!(retained
+        .iter()
+        .all(|row| row.txn.statement_id == Some(retained_statement_id)));
+    assert_eq!(
+        retained
+            .iter()
+            .map(|row| (row.txn.id, row.txn.category_id))
+            .collect::<Vec<_>>(),
+        all_txns
+            .iter()
+            .map(|row| (row.txn.id, row.txn.category_id))
+            .collect::<Vec<_>>()
+    );
+    db.delete_statement(retained_statement_id).unwrap();
+    assert!(db
+        .query_transactions(&TransactionFilter::default())
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn amex_export_without_digits_requires_an_explicit_account() {
+    use tally::models::AccountType;
+
+    let db = Database::open_in_memory().unwrap();
+    let cfg = AppConfig::default();
+    let bytes = include_bytes!("fixtures/amex_canada_jul2025.csv");
+    let import = |parser, account| {
+        import_and_categorize_bytes(
+            &db,
+            &cfg,
+            None,
+            "activity.csv",
+            bytes,
+            parser,
+            account,
+            false,
+        )
+    };
+    for parser in [None, Some("amex_csv")] {
+        assert!(matches!(
+            import(parser, None).unwrap().outcome,
+            ImportOutcome::NeedsConfirmation {
+                account_required: true,
+                ..
+            }
+        ));
+        assert!(db.list_statements().unwrap().is_empty());
+        assert!(db.list_accounts().unwrap().is_empty());
+    }
+    let bank = db
+        .upsert_account("RBC", AccountType::Chequing, "1111", None, "CAD")
+        .unwrap();
+    assert!(import(None, Some(bank.id)).is_err());
+    let card = db
+        .upsert_account("Amex", AccountType::ChargeCard, "1008", None, "CAD")
+        .unwrap();
+    let result = import(None, Some(card.id)).unwrap();
+    assert!(
+        matches!(result.outcome, ImportOutcome::Imported(summary) if summary.account.id == card.id && summary.inserted_count == 13)
+    );
 }
 
 #[test]

@@ -48,6 +48,7 @@ pub enum ImportOutcome {
         filename: String,
         file_sha256: String,
         candidates: Vec<(String, f32)>,
+        account_required: bool,
     },
     Imported(Box<ImportSummary>),
 }
@@ -162,6 +163,7 @@ pub fn import_bytes_with_options(
                 filename: filename.to_string(),
                 file_sha256,
                 candidates,
+                account_required: false,
             });
         }
     };
@@ -171,14 +173,35 @@ pub fn import_bytes_with_options(
         Some(doc) => parser.parse_pdf(&input, doc)?,
         None => parser.parse(&input)?,
     };
+    if parsed.parser_name == "amex_csv"
+        && parsed.account.last4 == "AMEX"
+        && forced_account_id.is_none()
+    {
+        return Ok(ImportOutcome::NeedsConfirmation {
+            filename: filename.to_string(),
+            file_sha256,
+            candidates: vec![(parsed.parser_name, parser.detect(&input))],
+            account_required: true,
+        });
+    }
 
     // 4-8. Persist account, statement, deduplicated transactions, and closing balance snapshot atomically
     db.conn().execute_batch("SAVEPOINT lfm_import_sp;")?;
     let tx_res = (|| -> Result<PersistedImport> {
         // 4. Upsert or look up forced account
         let account = if let Some(acc_id) = forced_account_id {
-            db.get_account(acc_id)?
-                .ok_or_else(|| FinanceError::NotFound(format!("Account {}", acc_id)))?
+            let account = db
+                .get_account(acc_id)?
+                .ok_or_else(|| FinanceError::NotFound(format!("Account {}", acc_id)))?;
+            if parsed.parser_name == "amex_csv"
+                && (account.institution != parsed.account.institution
+                    || account.account_type != parsed.account.account_type)
+            {
+                return Err(FinanceError::Validation(
+                    "Choose an Amex charge card account for this statement".into(),
+                ));
+            }
+            account
         } else {
             db.upsert_account(
                 &parsed.account.institution,
@@ -539,14 +562,19 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
                     continue;
                 }
 
-                let keyword_score = (neg_sig as u8) + (pos_sig as u8);
-                let plausible_unlabelled_payment = date_diff <= 3
-                    && pos_is_card
+                if pos_is_card
                     && matches!(
                         account_types[neg_idx],
                         Some(AccountType::Chequing | AccountType::Savings)
-                    );
-                if keyword_score == 0 && !plausible_unlabelled_payment {
+                    )
+                    && !has_card_payment_signal(neg_txn)
+                    && !has_card_payment_signal(pos_txn)
+                {
+                    continue;
+                }
+
+                let keyword_score = (neg_sig as u8) + (pos_sig as u8);
+                if keyword_score == 0 {
                     continue;
                 }
 
@@ -723,6 +751,20 @@ fn has_transfer_signal(v: &TransactionView) -> bool {
         "CARD PAY",
     ];
     KEYWORDS.iter().any(|kw| up.contains(kw))
+}
+
+fn has_card_payment_signal(v: &TransactionView) -> bool {
+    v.category_kind == Some(CategoryKind::Transfer)
+        || crate::analytics::is_likely_unlinked_transfer(&v.txn.raw_description)
+        || [
+            "BILL PAYMENT",
+            "CARD PAY",
+            "VISA PAYMENT",
+            "MASTERCARD PAYMENT",
+            "PAIEMENT",
+        ]
+        .iter()
+        .any(|marker| v.txn.raw_description.to_ascii_uppercase().contains(marker))
 }
 
 fn pick_transfer_category(
@@ -1252,7 +1294,8 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         for (i, (account, day, bank_post, other_post, should_link)) in cases.into_iter().enumerate()
         {
             let amount = 1000 + i as i64;
-            let bank_leg = insert_transfer_leg(&db, bank.id, 1, bank_post, -amount, "MB-123");
+            let bank_leg =
+                insert_transfer_leg(&db, bank.id, 1, bank_post, -amount, "MB-TRANSFER 123");
             let other_leg =
                 insert_transfer_leg(&db, account, day, other_post, amount, "Confirmation");
             expected.push((bank_leg, other_leg, should_link));
@@ -1276,7 +1319,7 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
     }
 
     #[test]
-    fn keywordless_pair_requires_a_deposit_outflow_and_card_inflow_within_three_days() {
+    fn nearby_card_refund_and_debit_do_not_link_without_payment_evidence() {
         let db = Database::open_in_memory().unwrap();
         let bank = db
             .upsert_account("Test Bank", AccountType::Chequing, "1000", None, "CAD")
@@ -1284,27 +1327,20 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
         let card = db
             .upsert_account("Test Card", AccountType::ChargeCard, "2000", None, "CAD")
             .unwrap();
-        let outflow = insert_transfer_leg(&db, bank.id, 1, None, -3000, "Debit 123");
-        let inflow = insert_transfer_leg(&db, card.id, 4, None, 3000, "Credit 456");
+        insert_transfer_leg(&db, bank.id, 1, None, -3000, "Grocery debit");
+        insert_transfer_leg(&db, card.id, 4, None, 3000, "Coat return");
+        insert_transfer_leg(&db, bank.id, 1, None, -3500, "RBC Grocery debit");
+        insert_transfer_leg(&db, card.id, 4, None, 3500, "Coat return");
         insert_transfer_leg(&db, bank.id, 1, None, -4000, "Debit 234");
         insert_transfer_leg(&db, card.id, 5, None, 4000, "Credit 567");
         insert_transfer_leg(&db, card.id, 1, None, -5000, "Debit 345");
         insert_transfer_leg(&db, bank.id, 2, None, 5000, "Credit 678");
 
-        assert_eq!(link_internal_transfers(&db).unwrap(), 1);
+        assert_eq!(link_internal_transfers(&db).unwrap(), 0);
         let txns = db
             .query_transactions(&TransactionFilter::default())
             .unwrap();
-        let linked: Vec<_> = txns
-            .iter()
-            .filter(|v| v.txn.transfer_group_id.is_some())
-            .collect();
-        assert_eq!(linked.len(), 2);
-        assert!(linked.iter().all(|v| [outflow, inflow].contains(&v.txn.id)));
-        assert_eq!(
-            linked[0].txn.transfer_group_id,
-            linked[1].txn.transfer_group_id
-        );
+        assert!(txns.iter().all(|v| v.txn.transfer_group_id.is_none()));
     }
 
     #[test]

@@ -596,6 +596,17 @@ pub fn migrations() -> Migrations<'static> {
                        (impulse = 0 AND reason IS NOT NULL AND length(trim(reason)) > 0))
             );",
         ),
+        M::up(
+            "CREATE TABLE statement_transactions (
+                statement_id INTEGER NOT NULL REFERENCES statements(id) ON DELETE CASCADE,
+                transaction_id INTEGER NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+                PRIMARY KEY (statement_id, transaction_id)
+            ) WITHOUT ROWID;
+            CREATE INDEX idx_statement_transactions_transaction
+                ON statement_transactions(transaction_id, statement_id);
+            INSERT INTO statement_transactions (statement_id, transaction_id)
+                SELECT statement_id, id FROM transactions WHERE statement_id IS NOT NULL;",
+        ),
     ])
 }
 
@@ -604,6 +615,34 @@ mod tests {
     use super::*;
     use crate::db::seed::seed_defaults;
     use rusqlite::Connection;
+
+    #[test]
+    fn statement_membership_migration_backfills_only_assigned_transactions() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let migrations = migrations();
+        migrations.to_version(&mut conn, 6).unwrap();
+        conn.execute_batch(
+            "INSERT INTO accounts (id, institution, type, last4, nickname)
+             VALUES (1, 'Amex', 'charge_card', '1008', 'Synthetic card');
+             INSERT INTO statements (id, account_id, file_sha256, period_start, period_end,
+                                     parser_version, original_filename, imported_at)
+             VALUES (1, 1, 'synthetic-file', '2025-01-01', '2025-01-31', 'test', 'synthetic.csv', '2025-02-01');
+             INSERT INTO transactions (id, account_id, statement_id, txn_date, amount_cents,
+                                       raw_description, clean_description, fingerprint)
+             VALUES (1, 1, 1, '2025-01-10', -100, 'Assigned', 'Assigned', 'assigned'),
+                    (2, 1, NULL, '2025-01-10', -200, 'Unassigned', 'Unassigned', 'unassigned');",
+        ).unwrap();
+        migrations.to_latest(&mut conn).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT statement_id, transaction_id FROM statement_transactions")
+            .unwrap();
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        assert_eq!(rows, [(1, 1)]);
+    }
 
     #[test]
     fn category_expansion_backfills_existing_ledgers_idempotently() {

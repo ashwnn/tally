@@ -4,7 +4,7 @@ use crate::error::Result;
 use crate::models::{Account, AccountType, BalanceSnapshot, ManualAsset};
 use chrono::{Duration, NaiveDate};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetWorthPoint {
@@ -32,15 +32,15 @@ enum EntityKey {
 }
 
 /// Compute the latest known liquid assets balance (Chequing + Savings accounts),
-/// using `balance_snapshots` first and falling back to cumulative transactions if no snapshot exists.
+/// using the latest snapshot plus posted activity, or cumulative transactions without a snapshot.
 pub fn compute_liquid_assets_cents(db: &Database) -> Result<i64> {
     let accounts = db.list_accounts()?;
     let snapshots = db.list_balance_snapshots()?;
 
-    let mut latest_snap_by_acc: HashMap<i64, i64> = HashMap::new();
+    let mut latest_snap_by_acc = HashMap::new();
     for s in &snapshots {
         if let Some(aid) = s.account_id {
-            latest_snap_by_acc.insert(aid, s.balance_cents);
+            latest_snap_by_acc.insert(aid, s);
         }
     }
 
@@ -52,16 +52,15 @@ pub fn compute_liquid_assets_cents(db: &Database) -> Result<i64> {
         ) {
             continue;
         }
-        if let Some(&bal) = latest_snap_by_acc.get(&acc.id) {
-            total += bal;
-        } else {
-            let fallback: i64 = db.conn().query_row(
-                "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions WHERE account_id = ?1",
-                [acc.id],
-                |r| r.get(0),
-            )?;
-            total += fallback;
-        }
+        let snapshot = latest_snap_by_acc.get(&acc.id);
+        let after = snapshot.map(|s| s.date.format("%Y-%m-%d").to_string());
+        let activity: i64 = db.conn().query_row(
+            "SELECT COALESCE(SUM(amount_cents), 0) FROM transactions
+             WHERE account_id = ?1 AND (?2 IS NULL OR COALESCE(post_date, txn_date) > ?2)",
+            rusqlite::params![acc.id, after],
+            |r| r.get(0),
+        )?;
+        total += snapshot.map_or(0, |s| s.balance_cents) + activity;
     }
 
     Ok(total)
@@ -78,14 +77,10 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
     let manual_map: HashMap<i64, ManualAsset> =
         manual_assets.into_iter().map(|m| (m.id, m)).collect();
 
-    let mut accounts_with_snapshots: HashSet<i64> = HashSet::new();
     let mut snaps_by_month: HashMap<String, Vec<&BalanceSnapshot>> = HashMap::new();
     let mut all_months: BTreeSet<String> = BTreeSet::new();
 
     for snap in &snapshots {
-        if let Some(aid) = snap.account_id {
-            accounts_with_snapshots.insert(aid);
-        }
         let ym = snap.date.format("%Y-%m").to_string();
         all_months.insert(ym.clone());
         snaps_by_month.entry(ym).or_default().push(snap);
@@ -102,14 +97,12 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
     }
     let mut pre_snap_txns: HashMap<i64, Vec<(NaiveDate, i64)>> = HashMap::new();
 
-    // Fallback monthly deltas for accounts that have transactions but zero snapshots.
-    let mut fallback_deltas: HashMap<String, Vec<(i64, i64)>> = HashMap::new();
+    let mut monthly_movements: HashMap<String, Vec<(i64, NaiveDate, i64)>> = HashMap::new();
     {
         let mut stmt = db.conn().prepare(
-            "SELECT account_id, txn_date, COALESCE(SUM(amount_cents), 0)
+            "SELECT account_id, COALESCE(post_date, txn_date) AS effective_date, SUM(amount_cents)
              FROM transactions
-             GROUP BY account_id, txn_date
-             ORDER BY txn_date ASC",
+             GROUP BY account_id, effective_date",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -127,20 +120,20 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
                 continue;
             };
             let ym = date.format("%Y-%m").to_string();
-            if let Some(&(snap_date, _)) = first_snap.get(&aid) {
-                if date <= snap_date {
-                    all_months.insert(ym);
-                    pre_snap_txns
-                        .entry(aid)
-                        .or_default()
-                        .push((date, net_delta));
-                }
+            all_months.insert(ym.clone());
+            if first_snap
+                .get(&aid)
+                .is_some_and(|&(snap_date, _)| date <= snap_date)
+            {
+                pre_snap_txns
+                    .entry(aid)
+                    .or_default()
+                    .push((date, net_delta));
             } else {
-                all_months.insert(ym.clone());
-                fallback_deltas
+                monthly_movements
                     .entry(ym)
                     .or_default()
-                    .push((aid, net_delta));
+                    .push((aid, date, net_delta));
             }
         }
     }
@@ -162,6 +155,7 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
     let timeline = expand_month_range(&min_month, &max_month);
 
     let mut latest_snap_balance: HashMap<EntityKey, i64> = HashMap::new();
+    let mut latest_snap_date: HashMap<i64, NaiveDate> = HashMap::new();
     let mut fallback_running: HashMap<i64, i64> = HashMap::new();
     let mut series = Vec::with_capacity(timeline.len());
 
@@ -173,6 +167,7 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
             for snap in month_snaps {
                 if let Some(aid) = snap.account_id {
                     latest_snap_balance.insert(EntityKey::Account(aid), snap.balance_cents);
+                    latest_snap_date.insert(aid, snap.date);
                 } else if let Some(mid) = snap.manual_asset_id {
                     latest_snap_balance.insert(EntityKey::Manual(mid), snap.balance_cents);
                 }
@@ -181,9 +176,22 @@ pub fn compute_net_worth(db: &Database) -> Result<NetWorthSummary> {
             }
         }
 
-        if let Some(deltas) = fallback_deltas.get(&ym) {
-            for &(aid, delta) in deltas {
-                *fallback_running.entry(aid).or_insert(0) += delta;
+        if let Some(movements) = monthly_movements.get(&ym) {
+            for &(aid, date, delta) in movements {
+                if let Some(snap_date) = latest_snap_date.get(&aid) {
+                    if date > *snap_date {
+                        let balance = latest_snap_balance
+                            .get_mut(&EntityKey::Account(aid))
+                            .unwrap();
+                        *balance += if acc_map[&aid].is_asset {
+                            delta
+                        } else {
+                            -delta
+                        };
+                    }
+                } else {
+                    *fallback_running.entry(aid).or_insert(0) += delta;
+                }
             }
         }
 
@@ -432,6 +440,81 @@ mod tests {
         assert_eq!(summary.current_net_worth_cents, 930_000);
         assert_eq!(summary.liquid_assets_cents, 150_000);
         assert_eq!(summary.series[2].market_change_cents, 70_000);
+    }
+
+    #[test]
+    fn snapshots_roll_forward_by_posting_date_until_replaced() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Card", AccountType::CreditCard, "2000", None, "CAD")
+            .unwrap();
+        let snap = |id, month, value| {
+            db.record_balance_snapshot(
+                Some(id),
+                None,
+                NaiveDate::from_ymd_opt(2025, month, 15).unwrap(),
+                value,
+                "statement",
+                None,
+                None,
+            )
+            .unwrap()
+        };
+        snap(bank.id, 1, 10_000);
+        snap(card.id, 1, 2_000);
+        snap(bank.id, 2, 20_000);
+        let add = |id, date, posted, amount, fingerprint| {
+            db.conn()
+                .execute(
+                    "INSERT INTO transactions (account_id, txn_date, post_date, amount_cents,
+                                       raw_description, clean_description, fingerprint)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?5, ?5)",
+                    rusqlite::params![id, date, posted, amount, fingerprint],
+                )
+                .unwrap()
+        };
+        add(
+            bank.id,
+            "2025-01-15",
+            None::<&str>,
+            700,
+            "included in January snapshot",
+        );
+        add(
+            bank.id,
+            "2025-01-14",
+            Some("2025-01-16"),
+            -500,
+            "posted after January snapshot",
+        );
+        add(card.id, "2025-01-16", None, 500, "card payment");
+        add(
+            bank.id,
+            "2025-02-14",
+            None,
+            900,
+            "included in February snapshot",
+        );
+        add(
+            bank.id,
+            "2025-02-14",
+            Some("2025-02-16"),
+            -200,
+            "posted after February snapshot",
+        );
+        add(card.id, "2025-03-01", None, -100, "card purchase");
+
+        let summary = compute_net_worth(&db).unwrap();
+        assert_eq!(summary.series.len(), 3);
+        assert_eq!(summary.series[0].assets_cents, 9_500);
+        assert_eq!(summary.series[0].liabilities_cents, 1_500);
+        assert_eq!(summary.series[1].assets_cents, 19_800);
+        assert_eq!(summary.current_liabilities_cents, 1_600);
+        assert_eq!(summary.current_net_worth_cents, 18_200);
+        assert_eq!(summary.liquid_assets_cents, 19_800);
     }
 
     #[test]

@@ -48,6 +48,10 @@ enum Commands {
         #[arg(long)]
         parser: Option<String>,
 
+        /// Import into an existing account ID (required for Amex exports without account digits)
+        #[arg(long)]
+        account: Option<i64>,
+
         /// Disable local Ollama LLM classification during import
         #[arg(long)]
         no_ollama: bool,
@@ -164,6 +168,7 @@ fn main() -> Result<()> {
         Commands::Import {
             files,
             parser,
+            account,
             no_ollama,
         } => {
             if files.len() > 1 {
@@ -172,7 +177,7 @@ fn main() -> Result<()> {
                     .map(|path| BatchFileRequest {
                         path,
                         forced_parser: parser.clone(),
-                        forced_account_id: None,
+                        forced_account_id: account,
                     })
                     .collect();
 
@@ -210,12 +215,10 @@ fn main() -> Result<()> {
                             Ok(ImportOutcome::NeedsConfirmation {
                                 filename,
                                 candidates,
+                                account_required,
                                 ..
                             }) => {
-                                println!(
-                                    "  Low parser confidence for '{}'. Re-run with --parser <name>. Candidates: {:?}",
-                                    filename, candidates
-                                );
+                                print_import_confirmation(&filename, &candidates, account_required);
                             }
                             Ok(ImportOutcome::Imported(imp)) => {
                                 println!(
@@ -284,6 +287,9 @@ fn main() -> Result<()> {
                         c.needs_review
                     );
                 }
+                if let Some(error) = &summary.categorization_error {
+                    print_categorization_warning(error);
+                }
                 if summary.error_files > 0 {
                     std::process::exit(1);
                 }
@@ -296,9 +302,10 @@ fn main() -> Result<()> {
                         Some(&master_key),
                         &path,
                         parser.as_deref(),
-                        None,
+                        account,
                         !no_ollama,
                     )?;
+                    let categorization_error = full.categorization_error;
                     match full.outcome {
                         ImportOutcome::SkippedDuplicateFile {
                             sha256,
@@ -313,12 +320,10 @@ fn main() -> Result<()> {
                         ImportOutcome::NeedsConfirmation {
                             filename,
                             candidates,
+                            account_required,
                             ..
                         } => {
-                            println!(
-                                "  Low parser confidence for '{}'. Re-run with --parser <name>. Candidates: {:?}",
-                                filename, candidates
-                            );
+                            print_import_confirmation(&filename, &candidates, account_required);
                         }
                         ImportOutcome::Imported(summary) => {
                             println!(
@@ -361,6 +366,9 @@ fn main() -> Result<()> {
                                 }
                             }
                         }
+                    }
+                    if let Some(error) = categorization_error {
+                        print_categorization_warning(&error);
                     }
                 }
             }
@@ -561,6 +569,24 @@ fn main() -> Result<()> {
 
     tally::categorize::local_runtime::shutdown_global_llama_manager();
     Ok(())
+}
+
+fn print_import_confirmation(filename: &str, candidates: &[(String, f32)], account_required: bool) {
+    if account_required {
+        println!(
+            "  No Amex card digits found in '{}'. Add the digits to the filename (for example, amex_card-1234.csv) or re-run with --account <id> for an existing Amex card.",
+            filename
+        );
+    } else {
+        println!(
+            "  Low parser confidence for '{}'. Re-run with --parser <name>. Candidates: {:?}",
+            filename, candidates
+        );
+    }
+}
+
+fn print_categorization_warning(error: &str) {
+    eprintln!("  Statements were imported, but categorization failed: {error}. Retry with 'tally categorize' (or 'tally categorize --no-ollama').");
 }
 
 /// Take the backup passphrase from `--passphrase`, then `TALLY_BACKUP_PASSPHRASE`, then one line

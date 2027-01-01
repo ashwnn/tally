@@ -332,15 +332,32 @@ impl Database {
             // Unlink surviving transfer legs so they count again and can be re-linked on re-import.
             self.conn.execute(
                 "UPDATE transactions SET transfer_group_id = NULL
-                 WHERE (statement_id IS NULL OR statement_id != ?1)
-                   AND transfer_group_id IN (
-                       SELECT transfer_group_id FROM transactions
-                       WHERE statement_id = ?1 AND transfer_group_id IS NOT NULL
+                 WHERE transfer_group_id IN (
+                       SELECT t.transfer_group_id FROM transactions t
+                       JOIN statement_transactions st ON st.transaction_id = t.id
+                       WHERE st.statement_id = ?1 AND t.statement_id IS NOT NULL
+                         AND NOT EXISTS (
+                             SELECT 1 FROM statement_transactions other
+                             WHERE other.transaction_id = t.id AND other.statement_id != ?1
+                         )
                    )",
                 params![statement_id],
             )?;
             self.conn.execute(
-                "DELETE FROM transactions WHERE statement_id = ?1",
+                "DELETE FROM transactions
+                 WHERE statement_id IS NOT NULL
+                   AND id IN (SELECT transaction_id FROM statement_transactions WHERE statement_id = ?1)
+                   AND NOT EXISTS (
+                       SELECT 1 FROM statement_transactions other
+                       WHERE other.transaction_id = transactions.id AND other.statement_id != ?1
+                   )",
+                params![statement_id],
+            )?;
+            self.conn.execute(
+                "UPDATE transactions SET statement_id = (
+                     SELECT MIN(other.statement_id) FROM statement_transactions other
+                     WHERE other.transaction_id = transactions.id AND other.statement_id != ?1
+                 ) WHERE statement_id = ?1",
                 params![statement_id],
             )?;
             // Drop the closing-balance snapshot this statement contributed, unless another
@@ -375,6 +392,20 @@ impl Database {
                 None,
             )
         })
+    }
+
+    pub(crate) fn count_exclusive_statement_transactions(&self, statement_id: i64) -> Result<i64> {
+        Ok(self.conn.query_row(
+            "SELECT COUNT(*) FROM transactions t
+             JOIN statement_transactions st ON st.transaction_id = t.id
+             WHERE st.statement_id = ?1 AND t.statement_id IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM statement_transactions other
+                   WHERE other.transaction_id = t.id AND other.statement_id != ?1
+               )",
+            [statement_id],
+            |r| r.get(0),
+        )?)
     }
 
     // -------------------------------------------------------------------------
@@ -558,6 +589,23 @@ impl Database {
     /// Inserts a transaction if its `fingerprint` does not already exist.
     /// Returns `Ok(Some(id))` if inserted, or `Ok(None)` if skipped as duplicate.
     pub fn insert_transaction_dedup(&self, txn: &NewTransaction) -> Result<Option<i64>> {
+        if let Some(statement_id) = txn.statement_id {
+            self.atomic(|| {
+                let (id, inserted) = self.insert_transaction_if_new(txn)?;
+                self.conn.execute(
+                    "INSERT INTO statement_transactions (statement_id, transaction_id) VALUES (?1, ?2)
+                     ON CONFLICT (statement_id, transaction_id) DO NOTHING",
+                    params![statement_id, id],
+                )?;
+                Ok(inserted.then_some(id))
+            })
+        } else {
+            let (id, inserted) = self.insert_transaction_if_new(txn)?;
+            Ok(inserted.then_some(id))
+        }
+    }
+
+    fn insert_transaction_if_new(&self, txn: &NewTransaction) -> Result<(i64, bool)> {
         let existing: Option<i64> = self
             .conn
             .query_row(
@@ -566,8 +614,8 @@ impl Database {
                 |r| r.get(0),
             )
             .optional()?;
-        if existing.is_some() {
-            return Ok(None);
+        if let Some(id) = existing {
+            return Ok((id, false));
         }
 
         self.conn.execute(
@@ -608,7 +656,7 @@ impl Database {
                 txn.merchant_country,
             ],
         )?;
-        Ok(Some(self.conn.last_insert_rowid()))
+        Ok((self.conn.last_insert_rowid(), true))
     }
 
     pub(crate) fn delete_transaction(&self, expected: &Transaction) -> Result<()> {
@@ -1835,32 +1883,24 @@ impl Database {
                 "Backup passphrase must be at least 6 characters".into(),
             ));
         }
-        let tmp_dir = std::env::temp_dir();
-        let tmp_snap = tmp_dir.join(format!("lfm_backup_{}.db", uuid::Uuid::new_v4()));
-        let snapshot = (|| -> Result<Vec<u8>> {
+        let raw = {
+            let dir = private_backup_dir(&std::env::temp_dir())?;
+            let snapshot = tempfile::NamedTempFile::new_in(dir.path())?;
             {
-                let mut dst = Connection::open(&tmp_snap)?;
+                let mut dst = Connection::open(snapshot.path())?;
                 let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst)?;
                 backup.run_to_completion(100, std::time::Duration::from_millis(5), None)?;
             }
-            Ok(std::fs::read(&tmp_snap)?)
-        })();
-        // Never leave the plaintext snapshot behind, even when the copy failed part-way.
-        remove_db_files(&tmp_snap);
-        let raw = snapshot?;
+            std::fs::read(snapshot.path())?
+        };
 
         let encrypted = encrypt_with_passphrase(passphrase, &raw)?;
-        if let Some(parent) = dest_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let parent = backup_parent(dest_path);
+        std::fs::create_dir_all(parent)?;
         // Write-then-rename so a failed export cannot truncate an existing good backup.
-        let tmp_out = sibling_path(dest_path, ".partial");
-        if let Err(e) =
-            std::fs::write(&tmp_out, &encrypted).and_then(|_| std::fs::rename(&tmp_out, dest_path))
-        {
-            let _ = std::fs::remove_file(&tmp_out);
-            return Err(e.into());
-        }
+        let mut output = tempfile::NamedTempFile::new_in(parent)?;
+        std::io::Write::write_all(&mut output, &encrypted)?;
+        output.persist(dest_path).map_err(|e| e.error)?;
         Ok(encrypted.len())
     }
 
@@ -1877,16 +1917,15 @@ impl Database {
                 "Decrypted backup is not a valid SQLite database".into(),
             ));
         }
-        if let Some(parent) = target_db_path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
+        let parent = backup_parent(target_db_path);
+        std::fs::create_dir_all(parent)?;
         // Restore into a sibling file and verify it before touching `target_db_path`, so a
         // damaged or incompatible backup can never destroy an existing ledger.
-        let staging = sibling_path(target_db_path, ".restoring");
-        remove_db_files(&staging);
-        let verified = (|| -> Result<i64> {
-            std::fs::write(&staging, &raw)?;
-            let restored = Database::open(&staging, None)?;
+        let staging_dir = private_backup_dir(parent)?;
+        let mut staging = tempfile::NamedTempFile::new_in(staging_dir.path())?;
+        std::io::Write::write_all(&mut staging, &raw)?;
+        let count: i64 = {
+            let restored = Database::open(staging.path(), None)?;
             let integrity: String = restored
                 .conn
                 .query_row("PRAGMA quick_check", [], |r| r.get(0))?;
@@ -1903,20 +1942,9 @@ impl Database {
             restored
                 .conn
                 .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-            Ok(count)
-        })();
-        let count = match verified {
-            Ok(count) => count,
-            Err(e) => {
-                remove_db_files(&staging);
-                return Err(e);
-            }
+            count
         };
-        if let Err(e) = std::fs::rename(&staging, target_db_path) {
-            remove_db_files(&staging);
-            return Err(e.into());
-        }
-        remove_db_files(&staging);
+        staging.persist(target_db_path).map_err(|e| e.error)?;
         // A stale WAL from the replaced database must not be replayed onto the restored one.
         for suffix in ["-wal", "-shm", "-journal"] {
             let side = sibling_path(target_db_path, suffix);
@@ -1934,10 +1962,20 @@ fn sibling_path(path: &Path, suffix: &str) -> std::path::PathBuf {
     name.into()
 }
 
-fn remove_db_files(path: &Path) {
-    for suffix in ["", "-wal", "-shm", "-journal"] {
-        let _ = std::fs::remove_file(sibling_path(path, suffix));
+fn backup_parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+pub(crate) fn private_backup_dir(parent: &Path) -> std::io::Result<tempfile::TempDir> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
+    builder.prefix("tally-backup-").tempdir_in(parent)
 }
 
 /// Neutralise spreadsheet formula injection in free-text CSV cells.
@@ -2582,6 +2620,19 @@ mod tests {
         std::fs::write(tmp.path().join("live.db-wal"), b"stale wal").unwrap();
         let count = Database::restore_encrypted_backup(&enc, "passphrase-1", &target).unwrap();
         assert_eq!(count, 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                target.metadata().unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            let scratch = private_backup_dir(tmp.path()).unwrap();
+            assert_eq!(
+                scratch.path().metadata().unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+        }
         assert!(!tmp.path().join("live.db.restoring").exists());
         let reopened = Database::open(&target, None).unwrap();
         let rows = reopened
