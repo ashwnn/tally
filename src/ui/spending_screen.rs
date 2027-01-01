@@ -6,14 +6,14 @@ use crate::analytics::insights::{
 };
 use crate::analytics::recurring::{detect_recurring, RecurringCharge, RecurringClass};
 use crate::analytics::spending::{
-    compute_detailed_spending_analysis, compute_month_bridge_filtered, DetailedSpendingAnalysis,
-    MonthBridge, SpendingFilter,
+    compute_month_bridge_filtered, detailed_with_comparison, DetailedSpendingAnalysis, MonthBridge,
+    SpendingFilter,
 };
 use crate::models::{format_cents, format_cents_signed, parse_amount_cents, Account, CategoryKind};
 use crate::ui::theme::{
-    horizontal_bar_meter, kpi_card_grid, responsive_two_columns, section_card, section_heading,
-    status_badge, style_plot, KpiItem, ACCENT_BLUE, CATEGORY_PALETTE, INCOME_GREEN, MUTED_TEXT,
-    PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    horizontal_bar_meter, kpi_card_grid, responsive_two_columns, section_card, status_badge,
+    style_plot, KpiItem, ACCENT_BLUE, CATEGORY_PALETTE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT,
+    SPEND_RED, WARN_AMBER,
 };
 use crate::ui::{FinanceApp, Screen};
 use chrono::{Datelike, Duration, Local, NaiveDate};
@@ -24,8 +24,9 @@ type DrillTarget = Option<(Option<i64>, Option<(NaiveDate, NaiveDate)>)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SpendingWindowPreset {
-    OneMonth,
     #[default]
+    OneMonth,
+    TwoMonths,
     ThreeMonths,
     SixMonths,
     TwelveMonths,
@@ -37,6 +38,7 @@ impl SpendingWindowPreset {
     fn label(self) -> &'static str {
         match self {
             Self::OneMonth => "1M",
+            Self::TwoMonths => "2M",
             Self::ThreeMonths => "3M",
             Self::SixMonths => "6M",
             Self::TwelveMonths => "12M",
@@ -53,6 +55,7 @@ pub enum SpendingSubTab {
     Trends,
     Habits,
     Subscriptions,
+    Budgets,
     ChangesAndAlerts,
 }
 
@@ -74,6 +77,7 @@ pub enum MerchantSortMode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SpendingCacheKey {
+    month: Option<String>,
     db_revision: u64,
     preset: SpendingWindowPreset,
     account_filter: Option<i64>,
@@ -86,6 +90,7 @@ struct SpendingCacheKey {
 
 struct SpendingCacheData {
     key: SpendingCacheKey,
+    previous_start: NaiveDate,
     latest_date: NaiveDate,
     earliest_date: NaiveDate,
     accounts: Vec<Account>,
@@ -105,6 +110,7 @@ struct SpendingCacheData {
 
 #[derive(Default)]
 pub struct SpendingState {
+    pub month: Option<String>,
     pub preset: SpendingWindowPreset,
     pub active_tab: SpendingSubTab,
     pub account_filter: Option<i64>,
@@ -200,16 +206,67 @@ fn compute_window_start(
     earliest_date: NaiveDate,
     latest_date: NaiveDate,
 ) -> NaiveDate {
-    match preset {
-        SpendingWindowPreset::OneMonth => latest_date - Duration::days(29),
-        SpendingWindowPreset::ThreeMonths => latest_date - Duration::days(89),
-        SpendingWindowPreset::SixMonths => latest_date - Duration::days(179),
-        SpendingWindowPreset::TwelveMonths => latest_date - Duration::days(364),
-        SpendingWindowPreset::YearToDate => {
-            NaiveDate::from_ymd_opt(latest_date.year(), 1, 1).unwrap_or(earliest_date)
-        }
-        SpendingWindowPreset::AllTime => earliest_date,
+    let months_back = match preset {
+        SpendingWindowPreset::OneMonth => 0,
+        SpendingWindowPreset::TwoMonths => 1,
+        SpendingWindowPreset::ThreeMonths => 2,
+        SpendingWindowPreset::SixMonths => 5,
+        SpendingWindowPreset::TwelveMonths => 11,
+        SpendingWindowPreset::YearToDate => latest_date.month0(),
+        SpendingWindowPreset::AllTime => return earliest_date,
+    };
+    latest_date
+        .with_day(1)
+        .and_then(|d| d.checked_sub_months(chrono::Months::new(months_back)))
+        .unwrap_or(earliest_date)
+}
+
+pub(super) fn month_picker(app: &mut FinanceApp, ui: &mut Ui) {
+    if ensure_cache(app).is_err() {
+        return;
     }
+    let state = &mut app.spending_state;
+    let Some(cache) = &state.cache else { return };
+    if cache.months.is_empty() {
+        return;
+    }
+    ui.spacing_mut().interact_size.y = 36.;
+    egui::ComboBox::from_id_salt("period_end")
+        .width(152.)
+        .selected_text(cache.latest_date.format("%B %Y").to_string())
+        .show_ui(ui, |ui| {
+            for (i, month) in cache.months.iter().enumerate() {
+                if let Ok(date) = NaiveDate::parse_from_str(&format!("{month}-01"), "%Y-%m-%d") {
+                    if ui
+                        .selectable_value(
+                            &mut state.month,
+                            (i != 0).then(|| month.clone()),
+                            date.format("%B %Y").to_string(),
+                        )
+                        .clicked()
+                    {
+                        state.bridge_curr_month = month.clone();
+                        state.bridge_prev_month =
+                            cache.months.get(i + 1).cloned().unwrap_or_default();
+                    }
+                }
+            }
+        });
+}
+
+fn previous_period(start: NaiveDate, end: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    if start.day() != 1 {
+        return None;
+    }
+    let n = (end.year() - start.year()) * 12 + end.month() as i32 - start.month() as i32 + 1;
+    let months = chrono::Months::new(n.try_into().ok()?);
+    let prior = start.checked_sub_months(months)?;
+    let through = if end.succ_opt()?.day() == 1 {
+        start.pred_opt()?
+    } else {
+        end.checked_sub_months(months)?
+    };
+    Some((prior, through))
 }
 
 fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
@@ -220,6 +277,7 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
         (app.spending_state.anomaly_threshold_dollars * 100.0).round() as i64;
 
     let desired_key = SpendingCacheKey {
+        month: app.spending_state.month.clone(),
         db_revision: app.db_revision,
         preset: app.spending_state.preset,
         account_filter: app.spending_state.account_filter,
@@ -272,6 +330,15 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
             .unwrap_or_default()
     };
 
+    let selected = app
+        .spending_state
+        .month
+        .as_ref()
+        .filter(|m| months.contains(m) && Some(*m) != months.first());
+    let latest_date = selected
+        .and_then(|m| bridge_drill_range(m, m))
+        .map_or(latest_date, |(_, end)| end);
+    app.spending_state.month = selected.cloned();
     let bridge_stale = !months.contains(&app.spending_state.bridge_curr_month)
         || !months.contains(&app.spending_state.bridge_prev_month);
     if months.len() >= 2 && bridge_stale {
@@ -288,8 +355,13 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
         exclude_one_offs: app.spending_state.exclude_one_offs,
     };
 
+    let comparison = previous_period(start_date, latest_date);
+    let previous_start = comparison.map_or_else(
+        || start_date - Duration::days((latest_date - start_date).num_days() + 1),
+        |pair| pair.0,
+    );
     let analysis =
-        compute_detailed_spending_analysis(&app.db, &filter).map_err(|e| e.to_string())?;
+        detailed_with_comparison(&app.db, &filter, comparison).map_err(|e| e.to_string())?;
     let recurring = detect_recurring(&app.db).unwrap_or_default();
     let anomalies = detect_anomalies(&app.db, anomaly_threshold_cents).unwrap_or_default();
     let bridge = if months.len() >= 2
@@ -377,6 +449,7 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
 
     app.spending_state.cache = Some(SpendingCacheData {
         key: final_key,
+        previous_start,
         latest_date,
         earliest_date,
         accounts,
@@ -396,12 +469,6 @@ fn ensure_cache(app: &mut FinanceApp) -> Result<(), String> {
 }
 
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Spending Analysis",
-        "Plain-English spending clarity: see where your money goes, how your pace compares to last period, and which habits or spikes drove changes.",
-    );
-
     if let Err(err) = ensure_cache(app) {
         ui.label(RichText::new(format!("Analytics error: {}", err)).color(SPEND_RED));
         return;
@@ -414,131 +481,79 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         .map(|c| c.accounts.clone())
         .unwrap_or_default();
 
-    // 1. Clean Filter Bar — stays single-row on wide windows, splits cleanly into 2 balanced rows when narrow
-    let wide_filter_bar = ui.available_width() >= 860.0;
-    let render_period_account = |ui: &mut Ui,
-                                 preset: &mut SpendingWindowPreset,
-                                 account_filter: &mut Option<i64>,
-                                 accounts: &[Account]| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            ui.label(RichText::new("Period:").strong());
-            for p in [
-                SpendingWindowPreset::OneMonth,
-                SpendingWindowPreset::ThreeMonths,
-                SpendingWindowPreset::SixMonths,
-                SpendingWindowPreset::TwelveMonths,
-                SpendingWindowPreset::YearToDate,
-                SpendingWindowPreset::AllTime,
-            ] {
-                ui.selectable_value(preset, p, p.label());
-            }
-        });
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(RichText::new("Account:").strong());
-            let acc_label = (*account_filter)
-                .and_then(|id| accounts.iter().find(|a| a.id == id))
-                .map(|a| a.nickname.clone())
-                .unwrap_or_else(|| "All Accounts".into());
-            egui::ComboBox::from_id_salt("spending_acc_filter")
-                .width(142.0)
-                .truncate()
-                .selected_text(acc_label)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(account_filter, None, "All Accounts");
-                    for a in accounts {
-                        ui.selectable_value(account_filter, Some(a.id), &a.nickname);
-                    }
-                });
-        });
-    };
-
-    let render_focus_oneoffs =
-        |ui: &mut Ui, kind_filter: &mut Option<CategoryKind>, exclude_one_offs: &mut bool| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
-                ui.label(RichText::new("Focus:").strong());
-                ui.selectable_value(kind_filter, None, "All");
-                ui.selectable_value(kind_filter, Some(CategoryKind::Essential), "Essentials");
-                ui.selectable_value(
-                    kind_filter,
-                    Some(CategoryKind::Discretionary),
-                    "Discretionary",
-                );
-            });
-            ui.checkbox(exclude_one_offs, "Hide one-offs");
-        };
-
-    if wide_filter_bar {
-        ui.horizontal_wrapped(|ui| {
-            render_period_account(
-                ui,
-                &mut app.spending_state.preset,
-                &mut app.spending_state.account_filter,
-                &accounts,
-            );
-            render_focus_oneoffs(
-                ui,
-                &mut app.spending_state.kind_filter,
-                &mut app.spending_state.exclude_one_offs,
-            );
-        });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            render_period_account(
-                ui,
-                &mut app.spending_state.preset,
-                &mut app.spending_state.account_filter,
-                &accounts,
-            );
-        });
-        ui.horizontal_wrapped(|ui| {
-            render_focus_oneoffs(
-                ui,
-                &mut app.spending_state.kind_filter,
-                &mut app.spending_state.exclude_one_offs,
-            );
-        });
-    }
-
-    ui.add_space(4.0);
-
-    // 2. Focused Sub-Tab Bar
-    let anomaly_count = app
-        .spending_state
-        .cache
-        .as_ref()
-        .map(|c| c.anomalies.len())
-        .unwrap_or(0);
+    let state = &mut app.spending_state;
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
         for (tab, label) in [
             (SpendingSubTab::Overview, "Overview"),
             (SpendingSubTab::Trends, "Trends"),
+            (SpendingSubTab::Subscriptions, "Recurring"),
+            (SpendingSubTab::Budgets, "Budgets"),
             (SpendingSubTab::Habits, "Habits"),
-            (SpendingSubTab::Subscriptions, "Subscriptions"),
-            (SpendingSubTab::ChangesAndAlerts, "Changes & Alerts"),
+            (SpendingSubTab::ChangesAndAlerts, "Changes & alerts"),
         ] {
-            let selected = app.spending_state.active_tab == tab;
-            let text = if tab == SpendingSubTab::ChangesAndAlerts && anomaly_count > 0 {
-                format!("{} ({})", label, anomaly_count)
-            } else {
-                label.to_string()
-            };
-            let btn = egui::Button::new(RichText::new(text).size(13.0).strong())
-                .selected(selected)
-                .min_size(Vec2::new(104.0, 26.0));
-            if ui.add(btn).clicked() {
-                app.spending_state.active_tab = tab;
+            if super::theme::tab(ui, label, state.active_tab == tab) {
+                state.active_tab = tab;
             }
         }
     });
-
-    ui.add_space(4.0);
     ui.separator();
-    ui.add_space(6.0);
-
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding = egui::vec2(9., 4.);
+        ui.spacing_mut().item_spacing.x = 3.;
+        for p in [
+            SpendingWindowPreset::OneMonth,
+            SpendingWindowPreset::TwoMonths,
+            SpendingWindowPreset::ThreeMonths,
+            SpendingWindowPreset::SixMonths,
+            SpendingWindowPreset::TwelveMonths,
+            SpendingWindowPreset::YearToDate,
+            SpendingWindowPreset::AllTime,
+        ] {
+            ui.selectable_value(&mut state.preset, p, p.label());
+        }
+        ui.add_space(14.);
+        let label = accounts
+            .iter()
+            .find(|a| Some(a.id) == state.account_filter)
+            .map_or("All accounts", |a| a.nickname.as_str());
+        egui::ComboBox::from_id_salt("spending_acc_filter")
+            .width(144.)
+            .truncate()
+            .selected_text(label)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.account_filter, None, "All accounts");
+                for a in &accounts {
+                    ui.selectable_value(&mut state.account_filter, Some(a.id), &a.nickname);
+                }
+            });
+        let filters = match state.kind_filter {
+            Some(CategoryKind::Essential) => "Essentials",
+            Some(CategoryKind::Discretionary) => "Discretionary",
+            _ => "Filters",
+        };
+        ui.menu_button(
+            if state.exclude_one_offs {
+                format!("{filters} · No one-offs")
+            } else {
+                filters.into()
+            },
+            |ui| {
+                ui.selectable_value(&mut state.kind_filter, None, "All spending");
+                ui.selectable_value(
+                    &mut state.kind_filter,
+                    Some(CategoryKind::Essential),
+                    "Essentials",
+                );
+                ui.selectable_value(
+                    &mut state.kind_filter,
+                    Some(CategoryKind::Discretionary),
+                    "Discretionary",
+                );
+                ui.checkbox(&mut state.exclude_one_offs, "Hide one-offs");
+            },
+        );
+    });
     if let Err(err) = ensure_cache(app) {
         ui.label(RichText::new(format!("Analytics error: {}", err)).color(SPEND_RED));
         return;
@@ -565,6 +580,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let mut drill_category: DrillTarget = None;
     let mut drill_merchant: DrillTarget = None;
     let mut drill_transaction: Option<i64> = None;
+    let mut uncategorized = false;
     let mut go_review = false;
     let mut go_subscriptions_tab = false;
     let mut clear_filters = false;
@@ -572,11 +588,14 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let mut budget_actions = BudgetActions::default();
 
     egui::ScrollArea::vertical()
-        .id_salt("spending_main_scroll")
+        .id_salt((
+            "spending_main_scroll",
+            app.spending_state.active_tab as usize,
+        ))
         .auto_shrink([false, false])
         .show(ui, |ui| {
             // Empty state with actionable next step
-            if analysis.txn_count == 0 {
+            if analysis.txn_count == 0 && app.spending_state.active_tab != SpendingSubTab::Budgets {
                 section_card(
                     ui,
                     "No Spending Data in This View",
@@ -608,7 +627,40 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             }
 
             match app.spending_state.active_tab {
+                SpendingSubTab::Budgets => {
+                    render_budgets_card(
+                        ui,
+                        budget_statuses,
+                        budget_suggestions,
+                        budgetable_categories,
+                        latest_date,
+                        &mut app.spending_state.new_budget_category,
+                        &mut app.spending_state.new_budget_amount,
+                        &mut app.spending_state.pending_budget_remove,
+                        &mut drill_category,
+                        &mut budget_actions,
+                    );
+                }
                 SpendingSubTab::Overview => {
+                    super::overview::summary(ui, analysis, earliest_date, cache.previous_start);
+                    let mut category = None;
+                    let mut all = false;
+                    super::overview::lists(
+                        ui,
+                        analysis,
+                        &mut category,
+                        &mut drill_transaction,
+                        &mut all,
+                    );
+                    if let Some(id) = category {
+                        uncategorized = id.is_none();
+                        drill_category = Some((id, None));
+                    }
+                    if all {
+                        drill_category = Some((None, None));
+                    }
+                    ui.add_space(16.);
+
                     render_overview_tab(
                         ui,
                         analysis,
@@ -616,19 +668,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         insights,
                         month_cashflow,
                         earliest_date,
-                        latest_date,
-                        budget_statuses,
-                        budget_suggestions,
-                        budgetable_categories,
-                        &mut app.spending_state.new_budget_category,
-                        &mut app.spending_state.new_budget_amount,
-                        &mut app.spending_state.pending_budget_remove,
                         &mut drill_category,
                         &mut drill_merchant,
                         &mut drill_transaction,
                         &mut go_review,
                         &mut go_subscriptions_tab,
-                        &mut budget_actions,
                     );
                 }
                 SpendingSubTab::Trends => {
@@ -699,6 +743,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
 
     if clear_filters {
+        app.spending_state.month = None;
         app.spending_state.preset = SpendingWindowPreset::AllTime;
         app.spending_state.account_filter = None;
         app.spending_state.kind_filter = None;
@@ -718,24 +763,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         return;
     }
     if let Some(txn_id) = drill_transaction {
-        let t = &mut app.txns_state;
-        t.search.clear();
-        t.only_one_offs = false;
-        t.category_filter = None;
-        t.merchant_filter = None;
-        t.account_filter = app.spending_state.account_filter;
-        t.exclude_transfers = false;
-        t.start_date = None;
-        t.end_date = None;
-        if let Ok(Some(txn)) = app.db.get_transaction(txn_id) {
-            t.start_date = Some(txn.txn_date);
-            t.end_date = Some(txn.txn_date);
-            t.merchant_filter = txn.merchant_id;
-            if txn.merchant_id.is_none() {
-                t.search = txn.clean_description.clone();
-            }
-        }
-        app.active_screen = Screen::Transactions;
+        app.txns_state.detail = Some(txn_id);
         return;
     }
     if drill_category.is_some() || drill_merchant.is_some() {
@@ -761,6 +789,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         t.merchant_filter = if cat_id.is_some() { None } else { merch_id };
         t.account_filter = app.spending_state.account_filter;
         t.exclude_transfers = true;
+        t.spending_scope = Some(super::transactions_screen::SpendingScope {
+            kind: app.spending_state.kind_filter,
+            exclude_one_offs: app.spending_state.exclude_one_offs,
+            uncategorized,
+        });
         t.start_date = range.map(|r| r.0);
         t.end_date = range.map(|r| r.1);
         app.active_screen = Screen::Transactions;
@@ -779,9 +812,11 @@ fn bridge_drill_range(prev: &str, curr: &str) -> Option<(NaiveDate, NaiveDate)> 
 }
 
 fn has_partial_prior_window(analysis: &DetailedSpendingAnalysis, earliest_date: NaiveDate) -> bool {
-    let duration_days =
-        (analysis.breakdown.end_date - analysis.breakdown.start_date).num_days() + 1;
-    let prev_start = analysis.breakdown.start_date - Duration::days(duration_days);
+    let b = &analysis.breakdown;
+    let prev_start = previous_period(b.start_date, b.end_date).map_or_else(
+        || b.start_date - Duration::days((b.end_date - b.start_date).num_days() + 1),
+        |v| v.0,
+    );
     analysis.breakdown.prev_total_spend_cents > 0 && earliest_date > prev_start
 }
 
@@ -947,11 +982,7 @@ fn render_budgets_card(
                     };
                     ui.horizontal(|ui| {
                         // Reserve room for the Edit / Remove buttons.
-                        let reserve = if ui.available_width() >= 700.0 {
-                            150.0
-                        } else {
-                            112.0
-                        };
+                        let reserve = 154.0;
                         let row_w = (ui.available_width() - reserve).max(80.0);
                         let (rect, resp) =
                             ui.allocate_exact_size(Vec2::new(row_w, 22.0), Sense::click());
@@ -1158,24 +1189,17 @@ fn render_overview_tab(
     insights: &[Insight],
     month_cashflow: Option<&MonthlyCashFlow>,
     earliest_date: NaiveDate,
-    latest_date: NaiveDate,
-    budget_statuses: &[BudgetStatus],
-    budget_suggestions: &[BudgetSuggestion],
-    budgetable_categories: &[(i64, String)],
-    new_budget_category: &mut Option<i64>,
-    new_budget_amount: &mut String,
-    pending_budget_remove: &mut Option<i64>,
     drill_category: &mut DrillTarget,
     drill_merchant: &mut DrillTarget,
     drill_transaction: &mut Option<i64>,
     go_review: &mut bool,
     go_subscriptions_tab: &mut bool,
-    budget_actions: &mut BudgetActions,
 ) {
     let dark = ui.visuals().dark_mode;
     let sub_col = subtle_color(ui);
     let partial_prior = has_partial_prior_window(analysis, earliest_date);
 
+    ui.collapsing("Monthly pace and cash flow",|ui|{
     // A. "This month" hero — pace vs typical, income context, needs/wants split.
     let month_title = pace
         .and_then(|p| NaiveDate::parse_from_str(&format!("{}-01", p.month), "%Y-%m-%d").ok())
@@ -1383,23 +1407,8 @@ fn render_overview_tab(
 
     ui.add_space(12.0);
 
+    });
     render_annualized_impact(ui, analysis);
-    ui.add_space(12.0);
-
-    // A2. "Budgets" — monthly limits vs month-to-date spend.
-    render_budgets_card(
-        ui,
-        budget_statuses,
-        budget_suggestions,
-        budgetable_categories,
-        latest_date,
-        new_budget_category,
-        new_budget_amount,
-        pending_budget_remove,
-        drill_category,
-        budget_actions,
-    );
-
     ui.add_space(12.0);
 
     // B. "Worth a look" — insight rows that drill into the data behind them.
@@ -1467,82 +1476,7 @@ fn render_overview_tab(
 
     ui.add_space(12.0);
 
-    // C. Selected-window summary strip.
-    {
-        let total = analysis.breakdown.total_spend_cents;
-        let prev = analysis.breakdown.prev_total_spend_cents;
-        let delta = total - prev;
-        let bg = if dark {
-            Color32::from_rgb(25, 30, 41)
-        } else {
-            Color32::from_rgb(255, 255, 255)
-        };
-        let border = if dark {
-            Color32::from_rgb(44, 52, 68)
-        } else {
-            Color32::from_rgb(214, 222, 233)
-        };
-        egui::Frame::new()
-            .fill(bg)
-            .stroke(Stroke::new(1.0_f32, border))
-            .corner_radius(CornerRadius::same(8))
-            .inner_margin(egui::Margin::symmetric(14, 8))
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new(format!(
-                            "{} to {}",
-                            analysis.breakdown.start_date, analysis.breakdown.end_date
-                        ))
-                        .size(12.0)
-                        .color(sub_col),
-                    );
-                    ui.label(RichText::new("•").color(sub_col));
-                    ui.label(RichText::new(format!("Total: {}", format_cents(total))).strong());
-                    ui.label(RichText::new("•").color(sub_col));
-                    ui.label(
-                        RichText::new(format!("{}/day", format_cents(analysis.daily_avg_cents)))
-                            .size(12.0),
-                    );
-                    ui.label(RichText::new("•").color(sub_col));
-                    if partial_prior {
-                        ui.label(
-                            RichText::new("Prior period has incomplete history")
-                                .size(12.0)
-                                .italics()
-                                .color(sub_col),
-                        );
-                    } else if prev > 0 {
-                        let pct = (delta as f64 / prev as f64) * 100.0;
-                        let dc = if delta > 0 {
-                            accent_for_theme(SPEND_RED, dark)
-                        } else if delta < 0 {
-                            accent_for_theme(INCOME_GREEN, dark)
-                        } else {
-                            sub_col
-                        };
-                        ui.label(
-                            RichText::new(format!(
-                                "vs prior: {} ({:+.1}%)",
-                                format_cents_signed(delta),
-                                pct
-                            ))
-                            .size(12.0)
-                            .color(dc),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new("No prior window data")
-                                .size(12.0)
-                                .color(sub_col),
-                        );
-                    }
-                });
-            });
-    }
-
-    ui.add_space(12.0);
-
+    ui.collapsing("All categories and period changes",|ui|{
     // D. Where Your Money Went — interactive share breakdown
     section_card(
         ui,
@@ -1695,6 +1629,7 @@ fn render_overview_tab(
 
     ui.add_space(12.0);
 
+    });
     // C. Responsive Two-Column Details: Spending by Account | Notable Highlights
     responsive_two_columns(
         ui,
@@ -2344,7 +2279,7 @@ fn render_habits_tab(
             egui_extras::TableBuilder::new(ui)
                 .striped(true)
                 .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                .column(egui_extras::Column::remainder().at_least(110.0))
+                .column(egui_extras::Column::remainder().at_least(110.0).clip(true))
                 .column(egui_extras::Column::initial(96.0).at_least(70.0))
                 .column(egui_extras::Column::initial(meter_w + 12.0).at_least(80.0))
                 .column(egui_extras::Column::initial(96.0).at_least(70.0))
@@ -2359,7 +2294,7 @@ fn render_habits_tab(
                         "vs Prior",
                         "Visits",
                         "Avg Ticket",
-                        "Visits / Mo",
+                        "Per mo",
                     ] {
                         header.col(|ui| {
                             ui.strong(h);
@@ -2880,6 +2815,25 @@ fn truncate_axis_label(s: &str, max_chars: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_ranges_compare_equivalent_months() {
+        let date = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        let today = date(2024, 3, 18);
+        let start = |p| compute_window_start(p, date(2022, 1, 1), today);
+        assert_eq!(start(SpendingWindowPreset::OneMonth), date(2024, 3, 1));
+        let feb = start(SpendingWindowPreset::TwoMonths);
+        assert_eq!(feb, date(2024, 2, 1));
+        assert_eq!(start(SpendingWindowPreset::ThreeMonths), date(2024, 1, 1));
+        assert_eq!(
+            previous_period(feb, today),
+            Some((date(2023, 12, 1), date(2024, 1, 18)))
+        );
+        assert_eq!(
+            previous_period(feb, date(2024, 2, 29)),
+            Some((date(2024, 1, 1), date(2024, 1, 31)))
+        );
+    }
 
     #[test]
     fn annualized_window_spend_scales_by_calendar_days() {

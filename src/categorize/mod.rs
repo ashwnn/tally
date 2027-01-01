@@ -156,7 +156,7 @@ fn resolve_llm_backend(config: &AppConfig, use_llm: bool) -> Result<Option<Activ
                     Ok(Some(ActiveLlmBackend::Ollama(client)))
                 }
                 Ok(models) => Err(FinanceError::Ollama(format!(
-                    "Configured Ollama chat model '{}' is not installed. Installed models: {}. Choose an installed model in Settings > Local AI or run `ollama pull {}`.",
+                    "Configured Ollama chat model '{}' is not installed. Installed models: {}. Choose an installed model in Settings > Local models or run `ollama pull {}`.",
                     client.model(),
                     if models.is_empty() { "none".into() } else { models.join(", ") },
                     client.model()
@@ -735,11 +735,15 @@ where
         }
     }
 
-    // Step 5b: In-App Micro-Model fallback for any remaining transactions without an LLM result.
+    // Missing LLM results need a fallback; high-confidence ones get a second opinion.
     let mut micro_predictions: HashMap<i64, MicroModelPrediction> = HashMap::new();
     let needs_micro: Vec<&Transaction> = after_embedding
         .iter()
-        .filter(|t| !llm_results.contains_key(&t.id))
+        .filter(|t| {
+            llm_results
+                .get(&t.id)
+                .is_none_or(|result| result.confidence >= config.review_confidence_threshold)
+        })
         .collect();
 
     if !needs_micro.is_empty() {
@@ -796,6 +800,18 @@ where
                         Some(format!(
                             "LLM and embedding disagreed (LLM: {}, Embedding: {}, sim={:.2}): {}",
                             llm_label, emb_label, emb_sim, out.reason
+                        )),
+                    )
+                } else if let Some(pred) = micro_predictions.get(&txn.id).filter(|pred| {
+                    strong_disagreement(pred, out.category_id, config.review_confidence_threshold)
+                }) {
+                    let alternate = cat_display
+                        .get(&pred.category_id)
+                        .map_or("another category", String::as_str);
+                    (
+                        true,
+                        Some(format!(
+                            "The built-in classifier suggests {alternate}. Check the category."
                         )),
                     )
                 } else if low_conf {
@@ -1181,6 +1197,10 @@ fn detect_recurring_hint(
     } else {
         None
     }
+}
+
+fn strong_disagreement(pred: &MicroModelPrediction, category_id: i64, threshold: f32) -> bool {
+    pred.confidence >= threshold.max(0.8) && pred.category_id != category_id
 }
 
 /// Check whether a GGUF/LLM model name refers to a tiny <=1.7B parameter model.
@@ -2403,6 +2423,20 @@ mod tests {
             .query_transactions(&TransactionFilter::default())
             .unwrap()
             .is_empty());
+    }
+
+    #[test]
+    fn only_confident_conflicts_with_the_local_model_require_extra_review() {
+        let mut pred = MicroModelPrediction {
+            category_id: 1,
+            confidence: 0.85,
+            reason: String::new(),
+        };
+        assert!(!strong_disagreement(&pred, 1, 0.7));
+        assert!(strong_disagreement(&pred, 2, 0.7));
+        assert!(!strong_disagreement(&pred, 2, 0.9));
+        pred.confidence = 0.65;
+        assert!(!strong_disagreement(&pred, 2, 0.5));
     }
 
     #[test]

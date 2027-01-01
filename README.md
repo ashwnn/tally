@@ -8,7 +8,13 @@ Tally is an open-source desktop ledger for importing bank statements, reviewing 
 
 1. Download the Windows x64 ZIP from [Releases](https://github.com/ashwnn/tally/releases/latest), extract it, and open `tally.exe`.
 2. Drag your statements into Tally. Confirm the account and check the import results.
-3. Use **Review Queue** to categorize uncertain transactions, then explore **Spending** and **Burn & Cash Flow**.
+3. In **Review**, confirm uncertain categories. Under **Over $50**, enter a reason or choose **Impulse**. This is separate from categorization and never changes spending totals. Transfers and card payments are excluded.
+4. **Spending** opens by default after the first import. Pick an ending month and a range such as 2M to see that month and the one before it. The latest month runs through the last transaction date.
+5. In **Goals**, compare your recent saving pace with the monthly contribution needed for a net worth milestone. The emergency fund compares liquid balances with your chosen number of months of essential expenses.
+
+### Local categorization
+
+Rules and merchant memory run first. The built-in Rust classifier learns from corrections and requires no model download. Select **Settings → Local models → In-App Micro-Model Only** to use it without a server. If you configure a local model such as Qwen, the built-in classifier fills in missing results and flags strong disagreements for review.
 
 ## Features
 

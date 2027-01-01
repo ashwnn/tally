@@ -22,7 +22,7 @@ pub use spending::{
     MonthBridge, MonthBridgeItem, SpendingBreakdown,
 };
 
-fn is_likely_unlinked_transfer(raw_description: &str) -> bool {
+pub(crate) fn is_likely_unlinked_transfer(raw_description: &str) -> bool {
     const MARKERS: &[&str] = &[
         "CREDIT CARD PAYMENT",
         "AMEX BILL PAYMENT",

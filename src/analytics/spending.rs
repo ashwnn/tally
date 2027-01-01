@@ -147,6 +147,8 @@ pub struct DetailedSpendingAnalysis {
     pub avg_txn_cents: i64,
     pub median_txn_cents: i64,
     pub largest_txn: Option<LargestTxnInfo>,
+    #[serde(default)]
+    pub recent: Vec<LargestTxnInfo>,
     pub top_trend_categories: Vec<String>,
     pub monthly_trend: Vec<MonthlySpendPoint>,
     /// Always 7 elements ordered Mon..Sun.
@@ -274,6 +276,14 @@ pub fn compute_detailed_spending_analysis(
     db: &Database,
     filter: &SpendingFilter,
 ) -> Result<DetailedSpendingAnalysis> {
+    detailed_with_comparison(db, filter, None)
+}
+
+pub(crate) fn detailed_with_comparison(
+    db: &Database,
+    filter: &SpendingFilter,
+    comparison: Option<(NaiveDate, NaiveDate)>,
+) -> Result<DetailedSpendingAnalysis> {
     if filter.end_date < filter.start_date {
         return Err(FinanceError::Validation(
             "end_date must be greater than or equal to start_date".into(),
@@ -293,6 +303,7 @@ pub fn compute_detailed_spending_analysis(
         ));
     };
 
+    let (prev_start, prev_end) = comparison.unwrap_or((prev_start, prev_end));
     let cat_labels = db.category_display_map()?;
     let curr_rows = query_filtered_window_rows(db, filter.start_date, filter.end_date, filter)?;
     let prev_rows = query_filtered_window_rows(db, prev_start, prev_end, filter)?;
@@ -325,7 +336,7 @@ pub fn compute_detailed_spending_analysis(
     let mut curr_txns: HashMap<i64, TxnAgg> = HashMap::new();
     let mut monthly_aggs: BTreeMap<String, MonthAgg> = BTreeMap::new();
     let mut curr_accounts: HashMap<i64, AccountAgg> = HashMap::new();
-    let mut daily_curr = vec![0i64; duration_days_usize];
+    let daily_curr = daily_changes(&curr_rows, filter.start_date, duration_days_usize);
 
     let mut cat_kinds: HashMap<Option<i64>, CategoryKind> = HashMap::new();
 
@@ -374,12 +385,6 @@ pub fn compute_detailed_spending_analysis(
         if is_purchase {
             a_entry.txn_ids.insert(row.txn_id);
         }
-
-        // Daily current cumulative bucket
-        let offset = (row.txn_date - filter.start_date).num_days();
-        if offset >= 0 && (offset as usize) < duration_days_usize {
-            daily_curr[offset as usize] += row.spend_cents;
-        }
     }
 
     for agg in monthly_aggs.values_mut() {
@@ -397,13 +402,13 @@ pub fn compute_detailed_spending_analysis(
 
     // Previous window: account totals & daily cumulative series
     let mut prev_account_spend: HashMap<i64, i64> = HashMap::new();
-    let mut daily_prev = vec![0i64; duration_days_usize];
+    let daily_prev = daily_changes(
+        &prev_rows,
+        prev_start,
+        (prev_end - prev_start).num_days() as usize + 1,
+    );
     for row in &prev_rows {
         *prev_account_spend.entry(row.account_id).or_insert(0) += row.spend_cents;
-        let offset = (row.txn_date - prev_start).num_days();
-        if offset >= 0 && (offset as usize) < duration_days_usize {
-            daily_prev[offset as usize] += row.spend_cents;
-        }
     }
 
     let essential_pct = if total_spend_cents > 0 {
@@ -464,7 +469,7 @@ pub fn compute_detailed_spending_analysis(
         }
     };
 
-    let largest_txn = largest_txn_agg.map(|t| {
+    let describe = |t: &TxnAgg| {
         let category_name = t
             .cat_spend
             .iter()
@@ -486,7 +491,11 @@ pub fn compute_detailed_spending_analysis(
             account_label: t.account_label.clone(),
             amount_cents: t.total_spend_cents,
         }
-    });
+    };
+    let largest_txn = largest_txn_agg.map(describe);
+    let mut ordered: Vec<_> = curr_txns.values().collect();
+    ordered.sort_unstable_by_key(|t| std::cmp::Reverse((t.txn_date, t.txn_id)));
+    let recent = ordered.into_iter().take(7).map(describe).collect();
 
     // Top trend categories (up to 6) + "Other" bucket when more than 6 categories exist
     let top_trend_pairs: Vec<(Option<i64>, String)> = breakdown
@@ -592,6 +601,7 @@ pub fn compute_detailed_spending_analysis(
         avg_txn_cents,
         median_txn_cents,
         largest_txn,
+        recent,
         top_trend_categories,
         monthly_trend,
         weekday_spending,
@@ -746,6 +756,19 @@ fn build_spending_breakdown(
     }
 }
 
+// Apply the same per-category refund floor as the headline at every date.
+fn daily_changes(rows: &[EffectiveSpendRow], start: NaiveDate, days: usize) -> Vec<i64> {
+    let mut totals = HashMap::new();
+    let mut daily = vec![0; days];
+    for row in rows {
+        let net = totals.entry(row.cat_id).or_insert(0i64);
+        let before = (*net).max(0);
+        *net += row.spend_cents;
+        daily[(row.txn_date - start).num_days() as usize] += (*net).max(0) - before;
+    }
+    daily
+}
+
 fn build_cumulative_series(daily_spend: &[i64]) -> Vec<CumulativeSpendPoint> {
     let n = daily_spend.len();
     if n == 0 {
@@ -807,7 +830,7 @@ pub(crate) fn query_filtered_window_rows(
            AND (?5 = 0 OR e.is_one_off = 0)
            AND (e.amount_cents < 0 OR c.id IS NOT NULL)
            AND e.txn_date >= ?1
-           AND e.txn_date <= ?2",
+           AND e.txn_date <= ?2 ORDER BY e.txn_date",
     )?;
 
     let rows = stmt.query_map(
@@ -1885,6 +1908,19 @@ mod tests {
         );
         let b = compute_detailed_spending_analysis(&db, &mar).unwrap();
         assert_eq!(b.breakdown.total_spend_cents, 2_000);
+        assert_eq!(b.cumulative_current.last().unwrap().cumulative_cents, 2_000);
+        assert_eq!(b.recent.len(), 1);
+        let calendar =
+            detailed_with_comparison(&db, &mar, Some((feb.start_date, feb.end_date))).unwrap();
+        assert_eq!(calendar.cumulative_previous.len(), 28);
+        assert_eq!(
+            calendar
+                .cumulative_previous
+                .last()
+                .unwrap()
+                .cumulative_cents,
+            36_000
+        );
         assert_eq!(b.breakdown.categories.len(), 1);
         assert!(b.breakdown.merchants.iter().all(|m| m.spend_cents > 0));
 

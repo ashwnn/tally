@@ -1,16 +1,18 @@
 pub mod burn_screen;
 pub mod goals_screen;
 pub mod import_screen;
+mod overview;
 pub mod review_screen;
 pub mod settings_screen;
+mod shell;
 pub mod spending_screen;
 pub mod theme;
 pub mod transactions_screen;
 
 use crate::categorize::{run_categorization_cascade_with_progress, CascadeStats};
-use crate::config::{AiBackendMode, AppConfig};
+use crate::config::AppConfig;
 use crate::crypto::{KeySource, MasterKey};
-use crate::db::{Database, TransactionFilter};
+use crate::db::Database;
 use crate::import::all_parsers;
 use crate::import::pipeline::ImportOutcome;
 use crate::models::Account;
@@ -108,6 +110,7 @@ pub struct FinanceApp {
     pub import_log: Vec<ImportLogEntry>,
     pub txns_state: TransactionsState,
     pub review_selected_cats: HashMap<String, Option<i64>>,
+    purchase_review: review_screen::PurchaseReview,
     pub spending_state: SpendingState,
     pub burn_state: BurnScreenState,
     pub goals_state: GoalsScreenState,
@@ -134,16 +137,27 @@ impl FinanceApp {
     ) -> Self {
         let dark_mode = !config.light_mode;
         let mut app = Self {
-            db,
             config,
             master_key,
             key_source,
-            active_screen: Screen::Import,
+            active_screen: if db
+                .conn()
+                .query_row("SELECT EXISTS(SELECT 1 FROM transactions)", [], |r| {
+                    r.get(0)
+                })
+                .unwrap_or(false)
+            {
+                Screen::Spending
+            } else {
+                Screen::Import
+            },
+            db,
             dark_mode,
             use_ollama_on_import: true,
             import_log: Vec::new(),
             txns_state: TransactionsState::default(),
             review_selected_cats: HashMap::new(),
+            purchase_review: Default::default(),
             spending_state: SpendingState::default(),
             burn_state: BurnScreenState::default(),
             goals_state: GoalsScreenState::default(),
@@ -559,23 +573,10 @@ impl FinanceApp {
                 }
                 BackgroundMsg::CategorizeFinished(stats) => {
                     self.last_batch_cascade = Some(stats.clone());
-                    let backend_part = if stats.active_backend.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", stats.active_backend)
-                    };
                     self.set_toast(
                         format!(
-                            "Categorized {} txn(s): {} rules, {} memory, {} fuzzy, {} embed, {} LLM, {} in-app, {} review{}",
-                            stats.total,
-                            stats.user_rule + stats.builtin_rule,
-                            stats.merchant_memory,
-                            stats.fuzzy_keyword,
-                            stats.embedding_match,
-                            stats.llm_classified,
-                            stats.in_app_model,
-                            stats.needs_review,
-                            backend_part
+                            "Checked {} transactions · {} need a category review",
+                            stats.total, stats.needs_review,
                         ),
                         false,
                     );
@@ -607,24 +608,11 @@ impl FinanceApp {
 
     fn refresh_counts(&mut self) {
         if self.dirty {
-            self.cached_review_count = self
-                .db
-                .query_transactions(&TransactionFilter {
-                    only_needs_review: true,
-                    ..Default::default()
-                })
-                .map(|v| v.len())
-                .unwrap_or(0);
+            match self.purchase_review.refresh(&self.db) {
+                Ok(count) => self.cached_review_count = count,
+                Err(e) => self.set_toast(format!("Could not load review queue: {e}"), true),
+            }
             self.dirty = false;
-        }
-    }
-
-    fn sidebar_ai_label(&self) -> String {
-        match self.config.ai_backend {
-            AiBackendMode::Auto => "AI: Auto".to_string(),
-            AiBackendMode::ManagedLlamaCpp => "AI: llama.cpp".to_string(),
-            AiBackendMode::Ollama => format!("AI: Ollama ({})", self.config.ollama_model),
-            AiBackendMode::InAppMicroModel => "AI: In-App Model".to_string(),
         }
     }
 
@@ -735,94 +723,7 @@ impl FinanceApp {
             ui.request_repaint_after(Duration::from_millis(80));
         }
 
-        // Responsive left navigation sidebar
-        let window_width = ui.content_rect().width();
-        let sidebar_width: f32 = if window_width < 1024.0 { 168.0 } else { 196.0 };
-        let nav_btn_width = (sidebar_width - 24.0_f32).max(120.0);
-        let sidebar_subtle = subtle_text_color(self.dark_mode);
-        let sidebar_accent = semantic_color(ACCENT_BLUE, self.dark_mode);
-        let sidebar_local_col = semantic_color(INCOME_GREEN, self.dark_mode);
-
-        egui::Panel::left("nav_sidebar")
-            .resizable(false)
-            .exact_size(sidebar_width)
-            .show(ui, |ui| {
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Tally")
-                        .size(18.5)
-                        .strong()
-                        .color(sidebar_accent),
-                );
-                ui.label(
-                    RichText::new("Offline Ledger & AI")
-                        .size(11.0)
-                        .color(sidebar_subtle),
-                );
-                ui.add_space(12.0);
-                ui.separator();
-                ui.add_space(6.0);
-
-                let nav_items: &[(Screen, &str)] = &[
-                    (Screen::Import, "Import"),
-                    (Screen::Transactions, "Transactions"),
-                    (Screen::Review, "Review Queue"),
-                    (Screen::Spending, "Spending"),
-                    (Screen::BurnAndCashFlow, "Burn & Cash Flow"),
-                    (Screen::Goals, "Goals & Advisor"),
-                    (Screen::Settings, "Settings"),
-                ];
-
-                for &(scr, label) in nav_items {
-                    let selected = self.active_screen == scr;
-                    let text = if scr == Screen::Review && self.cached_review_count > 0 {
-                        format!("{} ({})", label, self.cached_review_count)
-                    } else {
-                        label.to_string()
-                    };
-                    let mut rich = RichText::new(text).size(13.5);
-                    if selected {
-                        rich = rich.strong().color(sidebar_accent);
-                    }
-                    let mut btn = egui::Button::new(rich)
-                        .selected(selected)
-                        .min_size(Vec2::new(nav_btn_width, 32.0));
-                    if selected {
-                        btn = btn
-                            .fill(if self.dark_mode {
-                                Color32::from_rgba_unmultiplied(79, 156, 249, 30)
-                            } else {
-                                Color32::from_rgb(222, 235, 255)
-                            })
-                            .stroke(Stroke::new(1.0_f32, sidebar_accent));
-                    }
-                    if ui.add(btn).clicked() {
-                        if self.active_screen != scr {
-                            self.pending_statement_delete = None;
-                        }
-                        self.active_screen = scr;
-                    }
-                    ui.add_space(2.0);
-                }
-
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    ui.add_space(8.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(self.sidebar_ai_label())
-                                .size(10.5)
-                                .color(sidebar_subtle),
-                        )
-                        .truncate(),
-                    );
-                    ui.label(
-                        RichText::new("100% Local • No Cloud")
-                            .size(10.5)
-                            .color(sidebar_local_col),
-                    );
-                });
-            });
-
+        shell::sidebar(self, ui);
         // Bottom toast status bar
         if let Some((msg, is_err)) = self.toast.clone() {
             egui::Panel::bottom("toast_bar").show(ui, |ui| {
@@ -868,12 +769,18 @@ impl FinanceApp {
         }
 
         // Main screen content with comfortable inner padding
+        let margin = if ui.content_rect().width() < 1120. {
+            26
+        } else {
+            44
+        };
         let central_frame = egui::Frame::central_panel(&ui.global_style())
-            .inner_margin(egui::Margin::symmetric(20, 16));
+            .inner_margin(egui::Margin::symmetric(margin, 28));
         egui::CentralPanel::default()
             .frame(central_frame)
             .show(ui, |ui| {
                 let ctx = ui.ctx().clone();
+                shell::header(self, ui);
                 match self.active_screen {
                     Screen::Import => import_screen::show(self, ui, &ctx),
                     Screen::Transactions => transactions_screen::show(self, ui),
@@ -888,6 +795,8 @@ impl FinanceApp {
         // Global Upload Statements modal dialog
         if self.upload_dialog.open {
             self.render_upload_dialog(ui.ctx());
+        } else {
+            transactions_screen::detail(self, ui.ctx());
         }
 
         // Full-viewport drag-and-drop hover overlay (works over ANY screen)
@@ -1099,7 +1008,7 @@ impl FinanceApp {
                 // Import Options
                 ui.checkbox(
                     &mut self.upload_dialog.use_llm,
-                    "Categorize with local AI (llama.cpp / Ollama / in-app model) after import",
+                    "Use optional local model alongside built-in categorization",
                 );
 
                 ui.horizontal_wrapped(|ui| {
@@ -1359,8 +1268,8 @@ fn format_batch_summary_toast(summary: &BatchImportSummary) -> String {
         parts.push(format!("{} error(s)", summary.error_files));
     }
     if let Some(ref c) = summary.cascade {
-        if !c.active_backend.is_empty() {
-            parts.push(format!("AI: {}", c.active_backend));
+        if c.needs_review > 0 {
+            parts.push(format!("{} need a category review", c.needs_review));
         }
     }
     format!("{}: {}", prefix, parts.join(" • "))

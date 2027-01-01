@@ -1,8 +1,9 @@
+use crate::db::purchases::{Purchase, PurchaseReason};
 use crate::db::TransactionFilter;
 use crate::models::{format_cents, CategoryKind, CategorySource, RuleMatchType, TransactionView};
 use crate::ui::theme::{
-    kpi_card_grid, section_card, section_heading, semantic_color, status_badge, subtle_text_color,
-    KpiItem, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    section_card, semantic_color, status_badge, subtle_text_color, tab, ACCENT_BLUE, INCOME_GREEN,
+    MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use egui::{RichText, Ui};
@@ -386,12 +387,176 @@ pub fn filter_review_groups(
         .collect()
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum Queue {
+    #[default]
+    Categories,
+    Purchases,
+    History,
+}
+
+#[derive(Default)]
+pub(super) struct PurchaseReview {
+    queue: Queue,
+    purchases: Vec<Purchase>,
+    category_count: usize,
+    pending: usize,
+    drafts: HashMap<i64, String>,
+}
+
+impl PurchaseReview {
+    pub(super) fn refresh(&mut self, db: &crate::db::Database) -> crate::error::Result<usize> {
+        self.category_count = db.conn().query_row(
+            "SELECT COUNT(*) FROM transactions WHERE needs_review=1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )? as usize;
+        self.purchases = db.purchases_over_50()?;
+        self.pending = self.purchases.iter().filter(|p| p.reason.is_none()).count();
+        if self.category_count == 0 && self.pending > 0 && self.queue == Queue::Categories {
+            self.queue = Queue::Purchases;
+        }
+        Ok(self.category_count
+            + self
+                .purchases
+                .iter()
+                .filter(|p| p.reason.is_none() && !p.needs_category)
+                .count())
+    }
+}
+
+fn reason_editor(
+    ui: &mut Ui,
+    p: &Purchase,
+    drafts: &mut HashMap<i64, String>,
+) -> Option<(i64, PurchaseReason)> {
+    let mut save = None;
+    if let Some(reason) = &p.reason {
+        ui.label(match reason {
+            PurchaseReason::Impulse => "Impulse",
+            PurchaseReason::Justified(text) => text.as_str(),
+        });
+    }
+    ui.horizontal_wrapped(|ui| {
+        let draft = drafts.entry(p.id).or_insert_with(|| match &p.reason {
+            Some(PurchaseReason::Justified(s)) => s.clone(),
+            _ => String::new(),
+        });
+        let width = ui.available_width();
+        let text = ui.add(
+            egui::TextEdit::singleline(draft)
+                .hint_text("Reason for this purchase")
+                .desired_width(if width < 500. {
+                    width - 20.
+                } else {
+                    (width - 216.).min(520.)
+                }),
+        );
+        let enter = text.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let enabled = !draft.trim().is_empty();
+        if ui
+            .add_enabled(enabled, egui::Button::new("Save reason"))
+            .clicked()
+            || (enabled && enter)
+        {
+            save = Some((p.id, PurchaseReason::Justified(draft.clone())));
+        }
+        if ui.button("Impulse").clicked() {
+            save = Some((p.id, PurchaseReason::Impulse));
+        }
+    });
+    save
+}
+
+pub(super) fn purchase_detail(app: &mut FinanceApp, ui: &mut Ui, id: i64) {
+    let state = &mut app.purchase_review;
+    if let Some(p) = state.purchases.iter().find(|p| p.id == id) {
+        ui.separator();
+        ui.strong("Purchase over $50");
+        if let Some((id, reason)) = reason_editor(ui, p, &mut state.drafts) {
+            save_reason(app, ui, id, reason);
+        }
+    }
+}
+
+fn show_purchases(app: &mut FinanceApp, ui: &mut Ui) {
+    let state = &mut app.purchase_review;
+    let history = state.queue == Queue::History;
+    let impulse: i64 = state
+        .purchases
+        .iter()
+        .filter(|p| p.reason == Some(PurchaseReason::Impulse))
+        .map(|p| p.spent_cents)
+        .sum();
+    if history {
+        ui.label(format!(
+            "Impulse spending on purchases over $50 · {} all time",
+            format_cents(impulse)
+        ));
+    } else if state.pending == 0 {
+        ui.label("All purchases over $50 have a reason.");
+        return;
+    } else {
+        ui.label("Why did you spend more than $50? Add a reason or mark the purchase as impulse spending.");
+    }
+    let mut save = None;
+    egui::ScrollArea::vertical()
+        .id_salt(("purchases", history))
+        .show(ui, |ui| {
+            for p in state
+                .purchases
+                .iter()
+                .filter(|p| p.reason.is_some() == history)
+            {
+                ui.push_id(p.id, |ui| {
+                    ui.separator();
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(&p.merchant);
+                        ui.label(format!("{} · {}", p.account, p.date));
+                        ui.strong(format_cents(p.spent_cents));
+                    });
+                    if let Some(action) = reason_editor(ui, p, &mut state.drafts) {
+                        save = Some(action);
+                    }
+                });
+            }
+        });
+    if let Some((id, reason)) = save {
+        save_reason(app, ui, id, reason);
+    }
+}
+
+fn save_reason(app: &mut FinanceApp, ui: &Ui, id: i64, reason: PurchaseReason) {
+    match app.db.review_purchase(id, &reason) {
+        Ok(()) => {
+            app.purchase_review.drafts.remove(&id);
+            app.mark_dirty();
+            ui.ctx().request_repaint();
+        }
+        Err(e) => app.set_toast(format!("Could not save reason: {e}"), true),
+    }
+}
+
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Categorization Review Queue",
-        "Prioritizes repeated identified merchants first. Every classification teaches merchant memory and the local AI.",
-    );
+    let state = &mut app.purchase_review;
+    ui.horizontal_wrapped(|ui| {
+        for (queue, label) in [
+            (
+                Queue::Categories,
+                format!("Categories ({})", state.category_count),
+            ),
+            (Queue::Purchases, format!("Over $50 ({})", state.pending)),
+            (Queue::History, "Saved reasons".into()),
+        ] {
+            if tab(ui, &label, state.queue == queue) {
+                state.queue = queue;
+            }
+        }
+    });
+    if state.queue != Queue::Categories {
+        show_purchases(app, ui);
+        return;
+    }
 
     let categories = app.db.list_categories().unwrap_or_default();
     let cat_map = app.db.category_display_map().unwrap_or_default();
@@ -408,53 +573,17 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let review_txn_ids = review_txns.iter().map(|view| view.txn.id).collect();
     let all_groups = group_review_transactions(review_txns);
     let total_group_count = all_groups.len();
-    let identified_group_count = all_groups.iter().filter(|g| !g.is_unidentified).count();
-    let top_identified_repeat = all_groups
-        .iter()
-        .filter(|g| !g.is_unidentified)
-        .map(|g| g.txn_count)
-        .max()
-        .unwrap_or(0);
-
-    // 3-card summary KPI strip
-    let kpis = vec![
-        KpiItem {
-            title: "Awaiting Review",
-            value: format!("{} txns", total_review_txns),
-            subtitle: Some(format!("across {} groups", total_group_count)),
-            accent: Some(if total_review_txns == 0 {
-                INCOME_GREEN
-            } else {
-                WARN_AMBER
-            }),
-        },
-        KpiItem {
-            title: "Identified Priority Groups",
-            value: format!("{}", identified_group_count),
-            subtitle: Some(if top_identified_repeat > 0 {
-                format!("Top repeated: {}×", top_identified_repeat)
-            } else {
-                "No identified groups left".to_string()
-            }),
-            accent: Some(ACCENT_BLUE),
-        },
-        KpiItem {
-            title: "Learned Examples",
-            value: format!("{}", learning_examples_count),
-            subtitle: Some("Teaches local AI & micro-model".to_string()),
-            accent: Some(PURPLE_ACCENT),
-        },
-    ];
     let dark = ui.visuals().dark_mode;
     let subtle = subtle_text_color(dark);
 
-    kpi_card_grid(ui, &kpis, 200.0);
-    ui.add_space(10.0);
+    ui.label(format!(
+        "{total_group_count} merchant groups · {learning_examples_count} examples learned locally"
+    ));
 
     if total_review_txns == 0 {
-        section_card(ui, "All Caught Up", None, |ui| {
+        section_card(ui, "Categories complete", None, |ui| {
             ui.label(
-                RichText::new("No transactions are waiting for review right now.")
+                RichText::new("No transactions need a category review.")
                     .size(14.0)
                     .color(semantic_color(INCOME_GREEN, dark)),
             );
@@ -509,10 +638,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
                 ui.checkbox(&mut view_state.hide_unidentified, "Hide unidentified");
 
-                let btn = ui.add_enabled(
-                    !is_busy,
-                    egui::Button::new("Re-classify Remaining with Local AI"),
-                );
+                let btn = ui.add_enabled(!is_busy, egui::Button::new("Retry categorization"));
                 if btn.clicked() {
                     trigger_reclassify = true;
                 }
@@ -754,7 +880,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
                             let accept_btn = ui.add_enabled(
                                 has_cat,
-                                egui::Button::new("Accept & Teach AI"),
+                                egui::Button::new("Save category"),
                             );
                             if accept_btn.clicked() {
                                 if let Some(cid) = *selected_cat {
@@ -796,7 +922,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 let tip = if !has_cat {
                                     "Select a category first."
                                 } else {
-                                    "Generic/unidentified descriptions cannot create a reusable rule. Use \"Accept & Teach AI\" instead."
+                                    "Choose Save category for a description that doesn’t identify a merchant."
                                 };
                                 apply_btn.on_disabled_hover_text(tip);
                             }
@@ -859,10 +985,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 } else {
                     app.review_selected_cats.remove(&merchant_label);
                     app.set_toast(
-                        format!(
-                            "Classified {} transaction(s) as '{}' and taught local AI",
-                            updated, cat_name
-                        ),
+                        format!("Saved {} transaction(s) as '{}'", updated, cat_name),
                         false,
                     );
                 }
@@ -908,7 +1031,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 app.review_selected_cats.remove(&merchant_label);
                                 app.set_toast(
                                     format!(
-                                        "Applied '{}' to {} transaction(s), saved merchant rule, and taught local AI",
+                                        "Applied '{}' to {} transaction(s) and saved a merchant rule",
                                         cat_name, n
                                     ),
                                     false,
@@ -961,7 +1084,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             } else {
                                 app.set_toast(
                                     format!(
-                                        "Classified {} transaction(s) as '{}', created Contains rule for '{}', and taught local AI",
+                                        "Classified {} transaction(s) as '{}' and created a rule for '{}'",
                                         updated, cat_name, merchant_label
                                     ),
                                     false,

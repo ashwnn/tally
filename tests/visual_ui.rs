@@ -1706,38 +1706,38 @@ fn seed_visual_test_db() -> SeededTestEnv {
         .unwrap();
 
     let snapshots: &[(NaiveDate, i64, i64, i64, i64, i64)] = &[
-        // (date, cheq, visa, amex, tfsa, student_loan)
+        // (date, cheq, visa, amex, tfsa, student_loan); debts use positive balances.
         (
             d(2025, 7, 31),
             710_000,
-            -108_000,
-            -92_000,
+            108_000,
+            92_000,
             4_850_000,
-            -1_250_000,
+            1_250_000,
         ),
         (
             d(2025, 8, 31),
             785_000,
-            -115_000,
-            -88_000,
+            115_000,
+            88_000,
             5_040_000,
-            -1_210_000,
+            1_210_000,
         ),
         (
             d(2025, 9, 30),
             845_000,
-            -112_500,
-            -94_000,
+            112_500,
+            94_000,
             5_260_000,
-            -1_170_000,
+            1_170_000,
         ),
         (
             d(2025, 10, 28),
             962_450,
-            -148_230,
-            -136_840,
+            148_230,
+            136_840,
             5_490_000,
-            -1_130_000,
+            1_130_000,
         ),
     ];
     for &(snap_date, b_cheq, b_visa, b_amex, b_tfsa, b_loan) in snapshots {
@@ -1993,11 +1993,12 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
             Some(SpendingSubTab::ChangesAndAlerts),
         ),
         ("burn", Screen::BurnAndCashFlow, None),
+        ("budgets", Screen::Spending, Some(SpendingSubTab::Budgets)),
         ("goals", Screen::Goals, None),
         ("settings", Screen::Settings, None),
     ];
 
-    // 1) All 10 views in Dark mode across 3 viewport sizes: 960x640, 1280x820, 1920x1080 (30 shots)
+    // Main views and the transaction drawer at three desktop sizes.
     for &(w, h) in &[(960u32, 640u32), (1280, 820), (1920, 1080)] {
         for &(name, screen, subtab) in screen_specs {
             env.app.active_screen = screen;
@@ -2006,6 +2007,10 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
             }
             harness.capture_screen(&mut env.app, name, w, h, true);
         }
+        env.app.active_screen = Screen::Transactions;
+        env.app.txns_state.detail = Some(env.app.db.purchases_over_50().unwrap()[0].id);
+        harness.capture_screen(&mut env.app, "transaction_detail", w, h, true);
+        env.app.txns_state.detail = None;
     }
 
     // 2) Modal & Overlay states at 1280x820 & 960x640 (4 shots)
@@ -2052,7 +2057,7 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
     }
 
     let report_path = harness.write_audit_report();
-    assert_eq!(harness.report.total_screenshots, 41);
+    assert_eq!(harness.report.total_screenshots, 47);
     assert!(report_path.exists());
 
     // Print concise visual audit summary for `--nocapture` runs
@@ -2070,7 +2075,7 @@ fn visual_ui_screenshot_and_layout_audit_matrix() {
         .filter(|f| f.horizontal_overflow_px > 0.0)
         .collect();
     if overflowing.is_empty() {
-        println!("Layout Audit: 0 horizontal overflow warnings across all 41 screenshots!");
+        println!("Layout Audit: 0 horizontal overflow warnings across all screenshots!");
     } else {
         println!(
             "Layout Audit: {} frame(s) with horizontal mesh overflow (>4px past viewport):",

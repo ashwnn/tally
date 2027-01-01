@@ -2,8 +2,8 @@ use crate::analytics::burn::{compute_burn, BurnReport, BurnWindow};
 use crate::analytics::cashflow::{compute_cash_flow, CashFlowSummary};
 use crate::models::format_cents;
 use crate::ui::theme::{
-    kpi_card_grid, section_card, section_heading, semantic_color, style_plot, KpiItem, ACCENT_BLUE,
-    INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    kpi_card_grid, section_card, semantic_color, style_plot, KpiItem, ACCENT_BLUE, INCOME_GREEN,
+    MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Stroke, Ui};
@@ -109,12 +109,6 @@ impl Default for BurnScreenState {
 }
 
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Burn Rate & Cash Flow",
-        "See what you typically spend each month, how much of it is essentials, and how income compares — across any window from 3 months to 5 years.",
-    );
-
     egui::ScrollArea::vertical()
         .id_salt("burn_screen_vscroll")
         .show(ui, |ui| {
@@ -650,6 +644,7 @@ mod tests {
         app.active_screen = Screen::BurnAndCashFlow;
 
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         for (w, h) in [(960.0_f32, 640.0_f32), (1280.0, 800.0), (1920.0, 1080.0)] {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

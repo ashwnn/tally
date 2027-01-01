@@ -8,8 +8,8 @@ use crate::config::AppConfig;
 use crate::db::Database;
 use crate::models::{format_cents, parse_amount_cents, AssetKind, Goal, GoalAssumptions};
 use crate::ui::theme::{
-    kpi_card_grid, responsive_two_columns, section_card, section_heading, status_badge, style_plot,
-    KpiItem, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    display, horizontal_bar_meter, responsive_two_columns, section_card, status_badge, style_plot,
+    ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use chrono::{Datelike, Local, NaiveDate};
@@ -75,6 +75,7 @@ struct GoalsLedgerCache {
     as_of: NaiveDate,
     net_worth: NetWorthSummary,
     trailing_savings: i64,
+    essential_burn: i64,
 }
 
 struct GoalLeversCache {
@@ -198,32 +199,160 @@ pub(crate) fn poll_advisor_jobs(app: &mut FinanceApp) {
     }
 }
 
-pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Net Worth Goals & Local Advisor",
-        "Code computes net worth, compound projections, and exact lever impacts; the local LLM ranks levers and explains them using only verified figures.",
-    );
+impl GoalsScreenState {
+    fn select(&mut self, g: &Goal) {
+        self.goal_id = g.id;
+        self.goal_name = g.name.clone();
+        self.target_dollars = g.target_cents as f64 / 100.;
+        self.target_year = g.target_date.year();
+        self.target_month = g.target_date.month();
+        self.expected_return_pct = g.assumptions.expected_annual_return * 100.;
+        self.inflation_pct = g.assumptions.inflation_rate * 100.;
+        self.income_growth_pct = g.assumptions.expected_income_growth * 100.;
+        self.use_real_return = g.assumptions.use_real_return;
+        self.qa_answer = None;
+    }
+}
 
-    // Load saved goal once
+fn progress(ui: &mut Ui, current: i64, target: i64) {
+    let fraction = (current as f32 / target.max(1) as f32).clamp(0., 1.);
+    let track = ui.visuals().widgets.noninteractive.bg_stroke.color;
+    horizontal_bar_meter(ui, fraction, 8., ACCENT_BLUE, track);
+    ui.label(format!(
+        "{} of {}  ·  {} remaining",
+        format_cents(current),
+        format_cents(target),
+        format_cents(target.saturating_sub(current).max(0))
+    ));
+}
+
+fn emergency_fund(app: &mut FinanceApp, ui: &mut Ui, liquid: i64, essential: i64) {
+    let mut months = app.config.emergency_fund_months.unwrap_or(3).clamp(1, 12);
+    ui.horizontal_wrapped(|ui| {
+        ui.label(display("Emergency fund", 18.));
+        egui::ComboBox::from_id_salt("emergency_months")
+            .selected_text(if months == 1 {
+                "1 month".to_owned()
+            } else {
+                format!("{months} months")
+            })
+            .show_ui(ui, |ui| {
+                for m in 1..=12 {
+                    if ui
+                        .selectable_value(&mut months, m, format!("{m} mo"))
+                        .changed()
+                    {
+                        app.config.emergency_fund_months = Some(m);
+                        if let Err(e) = app.config.save() {
+                            app.set_toast(format!("Could not save fund target: {e}"), true);
+                        }
+                    }
+                }
+            });
+    });
+    if essential > 0 {
+        progress(ui, liquid, essential.saturating_mul(i64::from(months)));
+        ui.label(format!(
+            "Liquid balances cover {:.1} months of essentials at {} per month.",
+            liquid as f64 / essential as f64,
+            format_cents(essential)
+        ));
+    } else {
+        ui.label(
+            "Categorize essential expenses to estimate how long your liquid balances will last.",
+        );
+    }
+}
+
+fn goal_summary(
+    ui: &mut Ui,
+    nw: &NetWorthSummary,
+    name: &str,
+    proj: &crate::advisor::projection::GoalProjection,
+) {
+    ui.add_space(10.);
+    ui.label("Net worth");
+    ui.label(display(format_cents(nw.current_net_worth_cents), 36.));
+    ui.label(format!(
+        "{} assets  ·  {} debt",
+        format_cents(nw.current_assets_cents),
+        format_cents(nw.current_liabilities_cents)
+    ));
+    ui.separator();
+    ui.label(display(
+        format!("{name}  ·  {}", proj.target_date.format("%B %Y")),
+        18.,
+    ));
+    progress(ui, nw.current_net_worth_cents, proj.target_cents);
+    ui.label(format!(
+        "Average saved per month (trailing 12 months): {}",
+        format_cents(proj.current_monthly_savings_cents)
+    ));
+    if nw.current_net_worth_cents >= proj.target_cents {
+        ui.strong("Target reached");
+    } else if proj.months_to_target == 0 {
+        ui.strong("Choose a future date to see a monthly plan.");
+    } else {
+        let need = format_cents(proj.required_monthly_pmt_cents);
+        let gap = if proj.monthly_gap_cents > 0 {
+            format!("{} more per month", format_cents(proj.monthly_gap_cents))
+        } else {
+            "On track".to_owned()
+        };
+        ui.strong(format!("Save {need} per month at a steady pace  ·  {gap}"));
+    }
+    ui.separator();
+}
+
+pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
+    let goals = app.db.list_goals().unwrap_or_default();
     if !app.goals_state.loaded {
-        if let Ok(goals) = app.db.list_goals() {
-            if let Some(g) = goals.first() {
-                app.goals_state.goal_id = g.id;
-                app.goals_state.goal_name = g.name.clone();
-                app.goals_state.target_dollars = g.target_cents as f64 / 100.0;
-                app.goals_state.target_year = g.target_date.year();
-                app.goals_state.target_month = g.target_date.month();
-                app.goals_state.expected_return_pct = g.assumptions.expected_annual_return * 100.0;
-                app.goals_state.inflation_pct = g.assumptions.inflation_rate * 100.0;
-                app.goals_state.income_growth_pct = g.assumptions.expected_income_growth * 100.0;
-                app.goals_state.use_real_return = g.assumptions.use_real_return;
-            }
+        if let Some(g) = goals.first() {
+            app.goals_state.select(g);
         }
         app.goals_state.loaded = true;
     }
 
     let as_of = Local::now().date_naive();
+    let mut edit_goal = false;
+    ui.horizontal_wrapped(|ui| {
+        let state = &mut app.goals_state;
+        egui::ComboBox::from_id_salt("saved_goals")
+            .width(265.)
+            .truncate()
+            .selected_text(if state.goal_id == 0 {
+                "New net worth goal"
+            } else {
+                &state.goal_name
+            })
+            .show_ui(ui, |ui| {
+                for g in &goals {
+                    if ui
+                        .selectable_label(
+                            g.id == state.goal_id,
+                            format!("{} · {}", g.name, format_cents(g.target_cents)),
+                        )
+                        .clicked()
+                    {
+                        state.select(g);
+                    }
+                }
+            });
+        if ui.button("New goal").clicked() {
+            edit_goal = true;
+            state.select(&Goal {
+                id: 0,
+                name: "New milestone".into(),
+                target_cents: 1_000_000,
+                target_date: as_of
+                    .checked_add_months(chrono::Months::new(12))
+                    .unwrap_or(as_of),
+                monthly_contribution_cents: 0,
+                assumptions: Default::default(),
+            });
+        }
+        edit_goal |= ui.button("Edit goal").clicked();
+    });
     if app
         .goals_state
         .ledger_cache
@@ -248,6 +377,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             as_of,
             net_worth,
             trailing_savings,
+            essential_burn,
         });
     }
     let Some(ledger) = app.goals_state.ledger_cache.as_ref() else {
@@ -255,6 +385,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     };
     let nw = &ledger.net_worth;
     let trailing_savings = ledger.trailing_savings;
+    let essential = ledger.essential_burn;
 
     let target_date = NaiveDate::from_ymd_opt(
         app.goals_state.target_year,
@@ -311,65 +442,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     egui::ScrollArea::vertical()
         .id_salt("goals_screen_vscroll")
         .show(ui, |ui| {
-            // Top KPI Strip (uniform responsive grid)
-            let kpis = vec![
-                KpiItem {
-                    title: "Current Net Worth",
-                    value: format_cents(nw.current_net_worth_cents),
-                    subtitle: Some(format!(
-                        "Assets {} − Debt {}",
-                        format_cents(nw.current_assets_cents),
-                        format_cents(nw.current_liabilities_cents)
-                    )),
-                    accent: Some(ACCENT_BLUE),
-                },
-                KpiItem {
-                    title: "Target Goal",
-                    value: format_cents(proj.target_cents),
-                    subtitle: Some(format!(
-                        "By {} ({} mo)",
-                        proj.target_date, proj.months_to_target
-                    )),
-                    accent: Some(PURPLE_ACCENT),
-                },
-                KpiItem {
-                    title: "Required Monthly PMT",
-                    value: format_cents(proj.required_monthly_pmt_cents),
-                    subtitle: Some(format!(
-                        "Current pace: {}/mo",
-                        format_cents(proj.current_monthly_savings_cents)
-                    )),
-                    accent: Some(if proj.on_track {
-                        INCOME_GREEN
-                    } else {
-                        WARN_AMBER
-                    }),
-                },
-                KpiItem {
-                    title: if proj.on_track {
-                        "Status: ON TRACK"
-                    } else {
-                        "Monthly Gap"
-                    },
-                    value: if proj.on_track {
-                        "On Track".into()
-                    } else {
-                        format_cents(proj.monthly_gap_cents)
-                    },
-                    subtitle: Some(format!(
-                        "Projected date: {}",
-                        proj.projected_goal_date
-                            .map(|d| d.format("%Y-%m").to_string())
-                            .unwrap_or_else(|| "> 50 yrs".into())
-                    )),
-                    accent: Some(if proj.on_track {
-                        INCOME_GREEN
-                    } else {
-                        SPEND_RED
-                    }),
-                },
-            ];
-            kpi_card_grid(ui, &kpis, 195.0);
+            goal_summary(ui, &nw, &active_goal.name, &proj);
+            emergency_fund(app, ui, nw.liquid_assets_cents, essential);
 
             ui.add_space(12.0);
 
@@ -479,6 +553,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             // Responsive two-column layout: Goal Assumptions | Manual Assets (stacks below 820px)
             let mut save_goal_clicked = false;
+            if edit_goal {
+                ui.scroll_to_cursor(Some(egui::Align::TOP));
+            }
             let mut add_snapshot_clicked = false;
             let mut del_asset: Option<i64> = None;
             let assets = app.db.list_manual_assets().unwrap_or_default();
@@ -522,7 +599,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 ui.add(
                                     egui::DragValue::new(&mut app.goals_state.target_dollars)
                                         .speed(1000.0)
-                                        .range(1_000.0..=50_000_000.0),
+                                        .range(1.0..=50_000_000.0),
                                 );
                                 ui.label("Year:");
                                 ui.add(
@@ -562,7 +639,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 );
                             });
                             ui.add_space(4.0);
-                            if ui.button("Save Goal").clicked() {
+                            if ui.add_enabled(!app.goals_state.goal_name.trim().is_empty(),egui::Button::new("Save goal")).clicked() {
                                 save_goal_clicked = true;
                             }
                             left_natural_h = (ui.cursor().top() - start_y).max(0.0);
@@ -1042,6 +1119,7 @@ mod tests {
         app.goals_state.qa_answer = Some("Your top recurring expense is Groceries.".into());
 
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         for (w, h) in [(960.0_f32, 640.0_f32), (1280.0, 800.0), (1920.0, 1080.0)] {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(

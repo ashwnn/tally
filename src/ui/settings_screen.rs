@@ -6,8 +6,7 @@ use crate::db::Database;
 use crate::mcp::sample_mcp_client_config;
 use crate::models::{CategoryKind, RuleMatchType};
 use crate::ui::theme::{
-    section_card, section_heading, status_badge, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT,
-    PURPLE_ACCENT, WARN_AMBER,
+    section_card, status_badge, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Ui};
@@ -89,8 +88,19 @@ const RECOMMENDED_TINY_GGUF_MODELS: &[RecommendedGgufModel] = &[
     },
 ];
 
+#[derive(Default, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SettingsTab {
+    #[default]
+    General,
+    Categories,
+    Backup,
+    Models,
+    Integrations,
+}
+
 #[derive(Default)]
 pub struct SettingsState {
+    pub tab: SettingsTab,
     pub new_cat_name: String,
     pub new_cat_parent: Option<i64>,
     pub new_cat_kind: Option<CategoryKind>,
@@ -401,12 +411,6 @@ fn get_or_refresh_micro_model_stats(app: &mut FinanceApp) -> MicroModelStats {
 }
 
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Settings, Local AI & MCP Server",
-        "Configure self-hosted AI runtimes (managed llama.cpp, Ollama, in-app micro-model), inspect LLM learning memory, connect MCP clients, and manage encrypted backups.",
-    );
-
     if app.settings_state.new_rule_priority == 0 {
         app.settings_state.new_rule_priority = 110;
     }
@@ -426,10 +430,22 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         app.settings_state.llama_paths_synced = true;
     }
 
-    let llama_status = get_or_refresh_llama_status(app, false);
-    let micro_stats = get_or_refresh_micro_model_stats(app);
-    let categories = app.db.list_categories().unwrap_or_default();
-    let cat_map = app.db.category_display_map().unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        for (tab, label) in [
+            (SettingsTab::General, "General"),
+            (SettingsTab::Categories, "Categories & rules"),
+            (SettingsTab::Backup, "Backup & export"),
+            (SettingsTab::Models, "Local models"),
+            (SettingsTab::Integrations, "Integrations"),
+        ] {
+            if super::theme::tab(ui, label, app.settings_state.tab == tab) {
+                app.settings_state.tab = tab;
+            }
+        }
+    });
+    ui.separator();
+    let tab = app.settings_state.tab;
+    let job_busy = app.settings_state.is_job_running();
     let dark = ui.visuals().dark_mode;
     let subtle_col = subtle_text(dark);
     let accent_green = theme_accent(INCOME_GREEN, dark);
@@ -438,10 +454,12 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     let accent_purple = theme_accent(PURPLE_ACCENT, dark);
 
     egui::ScrollArea::vertical()
-        .id_salt("settings_screen_vscroll")
-        .show(ui, |ui| {
+        .id_salt(("settings_screen_vscroll", tab))
+        .show(ui, |ui| match tab {
+        SettingsTab::Models => {
+            let cat_map = app.db.category_display_map().unwrap_or_default();
             // =================================================================
-            // 1. Local AI Runtime & Self-Hosted Infrastructure
+            // 1. Local models
             // =================================================================
             let mut invalidate_llama_cache = false;
             let mut start_llama_clicked = false;
@@ -450,12 +468,16 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             let mut test_ollama_clicked = false;
             let mut run_bg_categorize_clicked = false;
             let bg_busy = app.is_background_busy();
-            let job_busy = app.settings_state.is_job_running();
+            let llama_status = get_or_refresh_llama_status(app, false);
+            let micro_stats = get_or_refresh_micro_model_stats(app);
+            if let Some(stats) = &app.last_batch_cascade {
+                ui.label(super::import_screen::format_cascade_breakdown(stats));
+            }
 
             section_card(
                 ui,
-                "Local AI Runtime & Self-Hosted Infrastructure",
-                Some("100% loopback-only inference: managed llama.cpp server, local Ollama, and zero-dependency in-app micro-model."),
+                "Local models",
+                Some("Rules and merchant corrections run first. The built-in classifier works offline without a download. Qwen is optional."),
                 |ui| {
                     // Backend mode selector
                     ui.horizontal_wrapped(|ui| {
@@ -950,14 +972,14 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             ui.add_space(12.0);
 
             // =================================================================
-            // 2. Local LLM Learning Memory
+            // 2. Learned corrections
             // =================================================================
             let learning_count = app.db.count_learning_examples().unwrap_or(0);
             let mut del_learning_id: Option<i64> = None;
 
             section_card(
                 ui,
-                "Local LLM Learning Memory",
+                "Learned corrections",
                 Some("Category edits in the Ledger and Review Queue teach both the local LLM (few-shot corrections) and the In-App Micro-Model."),
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1063,6 +1085,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
+        }
+        SettingsTab::Integrations => {
             // =================================================================
             // 3. MCP Server (Model Context Protocol)
             // =================================================================
@@ -1112,6 +1136,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
+        }
+        SettingsTab::Backup => {
             // =================================================================
             // 4. Security, Encrypted Backup & Ledger Export
             // =================================================================
@@ -1201,6 +1227,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
+        }
+        SettingsTab::General => {
             // =================================================================
             // 5. Accounts
             // =================================================================
@@ -1259,6 +1287,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
+            appearance(app,ui);
+        }
+        SettingsTab::Categories => {
+            let categories = app.db.list_categories().unwrap_or_default();
+            let cat_map = app.db.category_display_map().unwrap_or_default();
             // =================================================================
             // 6. Categories Editor
             // =================================================================
@@ -1271,7 +1304,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             section_card(
                 ui,
-                "Categories (Two-Level Tree)",
+                "Categories",
                 Some("Add custom categories or browse the full needs/discretionary/income hierarchy."),
                 |ui| {
                     ui.horizontal_wrapped(|ui| {
@@ -1516,77 +1549,79 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(12.0);
 
-            // =================================================================
-            // 8. Audit Log & Appearance
-            // =================================================================
-            section_card(
-                ui,
-                "Audit Log & Appearance",
-                Some("Inspect recent ledger edits and toggle Dark / Light theme."),
-                |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui
-                            .button(if app.dark_mode {
-                                "Switch to Light Theme"
-                            } else {
-                                "Switch to Dark Theme"
-                            })
-                            .clicked()
-                        {
-                            app.dark_mode = !app.dark_mode;
-                            crate::ui::theme::apply_theme(ui.ctx(), app.dark_mode);
-                            app.config.light_mode = !app.dark_mode;
-                            if let Err(e) = app.config.save() {
-                                app.set_toast(format!("Could not save theme preference: {}", e), true);
-                            }
-                        }
-                        status_badge(
-                            ui,
-                            if app.dark_mode {
-                                "DARK THEME"
-                            } else {
-                                "LIGHT THEME"
-                            },
-                            if app.dark_mode {
-                                accent_purple
-                            } else {
-                                accent_blue
-                            },
-                        );
-                    });
-
-                    ui.add_space(6.0);
-                    egui::CollapsingHeader::new("Audit Log (Recent Edits)").show(ui, |ui| {
-                        let entries = app.db.list_audit_log(30).unwrap_or_default();
-                        if entries.is_empty() {
-                            ui.label(
-                                RichText::new("No audit entries recorded yet.").color(subtle_col),
-                            );
-                        } else {
-                            for e in &entries {
-                                ui.horizontal_wrapped(|ui| {
-                                    ui.label(
-                                        RichText::new(e.at.format("%Y-%m-%d %H:%M").to_string())
-                                            .size(11.5)
-                                            .color(subtle_col),
-                                    );
-                                    ui.label(RichText::new(&e.action).strong().size(11.5));
-                                    ui.label(RichText::new(&e.entity).size(11.5));
-                                    if let Some(ref after) = e.after {
-                                        ui.label(
-                                            RichText::new(format!("-> {}", after))
-                                                .size(11.5)
-                                                .color(accent_blue),
-                                        );
-                                    }
-                                });
-                            }
-                        }
-                    });
-                },
-            );
-
+        }
         });
+}
+
+fn appearance(app: &mut FinanceApp, ui: &mut Ui) {
+    let dark = ui.visuals().dark_mode;
+    let subtle_col = subtle_text(dark);
+    let accent_blue = theme_accent(ACCENT_BLUE, dark);
+    let accent_purple = theme_accent(PURPLE_ACCENT, dark);
+    section_card(
+        ui,
+        "Audit Log & Appearance",
+        Some("Inspect recent ledger edits and toggle Dark / Light theme."),
+        |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui
+                    .button(if app.dark_mode {
+                        "Switch to Light Theme"
+                    } else {
+                        "Switch to Dark Theme"
+                    })
+                    .clicked()
+                {
+                    app.dark_mode = !app.dark_mode;
+                    crate::ui::theme::apply_theme(ui.ctx(), app.dark_mode);
+                    app.config.light_mode = !app.dark_mode;
+                    if let Err(e) = app.config.save() {
+                        app.set_toast(format!("Could not save theme preference: {}", e), true);
+                    }
+                }
+                status_badge(
+                    ui,
+                    if app.dark_mode {
+                        "DARK THEME"
+                    } else {
+                        "LIGHT THEME"
+                    },
+                    if app.dark_mode {
+                        accent_purple
+                    } else {
+                        accent_blue
+                    },
+                );
+            });
+
+            ui.add_space(6.0);
+            egui::CollapsingHeader::new("Audit Log (Recent Edits)").show(ui, |ui| {
+                let entries = app.db.list_audit_log(30).unwrap_or_default();
+                if entries.is_empty() {
+                    ui.label(RichText::new("No audit entries recorded yet.").color(subtle_col));
+                } else {
+                    for e in &entries {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(
+                                RichText::new(e.at.format("%Y-%m-%d %H:%M").to_string())
+                                    .size(11.5)
+                                    .color(subtle_col),
+                            );
+                            ui.label(RichText::new(&e.action).strong().size(11.5));
+                            ui.label(RichText::new(&e.entity).size(11.5));
+                            if let Some(ref after) = e.after {
+                                ui.label(
+                                    RichText::new(format!("-> {}", after))
+                                        .size(11.5)
+                                        .color(accent_blue),
+                                );
+                            }
+                        });
+                    }
+                }
+            });
+        },
+    );
 }
 
 #[cfg(test)]
@@ -1616,6 +1651,7 @@ mod tests {
             KeySource::Ephemeral,
         );
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         spawn_settings_job(&mut app, &ctx, "test job", || {
             SettingsJobResult::Ollama(Err("connection refused".into()))
         });
@@ -1709,18 +1745,28 @@ mod tests {
         app.active_screen = Screen::Settings;
 
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         for (w, h) in [(960.0_f32, 640.0_f32), (1280.0, 800.0), (1920.0, 1080.0)] {
-            let raw = egui::RawInput {
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::Pos2::ZERO,
-                    egui::Vec2::new(w, h),
-                )),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(raw, |ui| {
-                app.render_ui(ui);
-            });
-            output.textures_delta.clear();
+            for tab in [
+                SettingsTab::General,
+                SettingsTab::Categories,
+                SettingsTab::Backup,
+                SettingsTab::Models,
+                SettingsTab::Integrations,
+            ] {
+                app.settings_state.tab = tab;
+                let raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::Vec2::new(w, h),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(raw, |ui| {
+                    app.render_ui(ui);
+                });
+                output.textures_delta.clear();
+            }
         }
         assert!(app.settings_state.cached_micro_model_stats.is_some());
         assert_eq!(app.db.count_learning_examples().unwrap(), 1);

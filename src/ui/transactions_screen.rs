@@ -1,7 +1,7 @@
 use crate::db::TransactionFilter;
 use crate::models::{format_cents, parse_amount_cents, RuleMatchType};
 use crate::ui::theme::{
-    section_heading, status_badge, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, SPEND_RED, WARN_AMBER,
+    status_badge, ACCENT_BLUE, INCOME_GREEN, MUTED_TEXT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use egui::{Color32, RichText, Ui};
@@ -36,8 +36,16 @@ fn theme_accent(color: Color32, dark: bool) -> Color32 {
 
 const TXN_ROW_LIMIT: usize = 500;
 
+pub(super) struct SpendingScope {
+    pub kind: Option<crate::models::CategoryKind>,
+    pub exclude_one_offs: bool,
+    pub uncategorized: bool,
+}
+
 #[derive(Default)]
 pub struct TransactionsState {
+    pub detail: Option<i64>,
+    pub(super) spending_scope: Option<SpendingScope>,
     pub search: String,
     pub account_filter: Option<i64>,
     pub category_filter: Option<i64>,
@@ -59,12 +67,6 @@ pub struct TransactionsState {
 }
 
 pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
-    section_heading(
-        ui,
-        "Transactions Ledger",
-        "Every normalized transaction traces back to its statement line. Inline category edits automatically teach the local AI.",
-    );
-
     let dark = ui.visuals().dark_mode;
     let subtle_col = subtle_text_color(dark);
     let accounts = app.db.list_accounts().unwrap_or_default();
@@ -117,7 +119,22 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 }
             });
 
-        ui.checkbox(&mut app.txns_state.exclude_transfers, "Hide Transfers");
+        if let Some(scope) = &mut app.txns_state.spending_scope {
+            let label = if scope.uncategorized {
+                "Uncategorized spending".to_owned()
+            } else if let Some(kind) = scope.kind {
+                format!("{kind} spending")
+            } else {
+                "Spending only".to_owned()
+            };
+            status_badge(ui, &label, theme_accent(ACCENT_BLUE, dark));
+            ui.checkbox(&mut scope.exclude_one_offs, "Hide one-offs");
+            if app.txns_state.category_filter.is_some() {
+                scope.uncategorized = false;
+            }
+        } else {
+            ui.checkbox(&mut app.txns_state.exclude_transfers, "Hide Transfers");
+        }
         ui.checkbox(&mut app.txns_state.only_one_offs, "One-offs only");
 
         if let Some(mid) = app.txns_state.merchant_filter {
@@ -168,6 +185,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             app.txns_state.end_date = None;
             app.txns_state.exclude_transfers = false;
             app.txns_state.only_one_offs = false;
+            app.txns_state.spending_scope = None;
         }
 
         if ui.button("Undo Last Edit").clicked() {
@@ -197,11 +215,38 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         end_date: app.txns_state.end_date,
         exclude_transfers: app.txns_state.exclude_transfers,
         only_one_offs: app.txns_state.only_one_offs,
-        limit: Some(TXN_ROW_LIMIT),
+        limit: app
+            .txns_state
+            .spending_scope
+            .is_none()
+            .then_some(TXN_ROW_LIMIT),
         ..Default::default()
     };
 
-    let rows = app.db.query_transactions(&filter).unwrap_or_default();
+    let mut rows = app.db.query_transactions(&filter).unwrap_or_default();
+    if let (Some(scope), Some(start), Some(end)) = (
+        &app.txns_state.spending_scope,
+        filter.start_date,
+        filter.end_date,
+    ) {
+        use crate::analytics::spending::{query_filtered_window_rows, SpendingFilter};
+        let mut spending = SpendingFilter::new(start, end);
+        spending.kind_filter = scope.kind;
+        spending.exclude_one_offs = scope.exclude_one_offs;
+        spending.account_id = filter.account_id;
+        let ids: std::collections::HashSet<_> =
+            query_filtered_window_rows(&app.db, start, end, &spending)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|r| {
+                    (!scope.uncategorized || r.cat_id.is_none())
+                        && filter.category_id.is_none_or(|id| r.cat_id == Some(id))
+                })
+                .map(|r| r.txn_id)
+                .collect();
+        rows.retain(|r| ids.contains(&r.txn.id));
+        rows.truncate(TXN_ROW_LIMIT);
+    }
     let total_net: i64 = rows.iter().map(|r| r.txn.amount_cents).sum();
     ui.add(
         egui::Label::new(
@@ -227,11 +272,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
     // Deferred mutations from inside table cells
     let mut category_change: Option<(i64, Option<i64>)> = None;
-    let mut toggle_one_off: Option<(i64, bool)> = None;
-    let mut toggle_transfer: Option<(i64, bool)> = None;
-    let mut open_split: Option<(i64, i64)> = None;
-    let mut open_rule: Option<(String, Option<i64>)> = None;
-
+    let mut detail = None;
     let avail_h = (ui.available_height() - 10.0).max(200.0);
     let avail_w = ui.available_width();
     let compact = avail_w < 890.0;
@@ -246,7 +287,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             .column(Column::exact(if compact { 130.0 } else { 160.0 })) // Category
             .column(Column::exact(if compact { 74.0 } else { 84.0 })) // Amount
             .column(Column::exact(78.0)) // Source / Conf
-            .column(Column::exact(176.0)) // Actions
+            .column(Column::exact(80.0)) // Actions
             .max_scroll_height(avail_h)
             .header(24.0, |mut header| {
                 header.col(|ui| {
@@ -272,7 +313,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                 });
             })
             .body(|body| {
-                body.rows(26.0, rows.len(), |mut row| {
+                body.rows(39.0, rows.len(), |mut row| {
                     let item = &rows[row.index()];
                     let t = &item.txn;
                     let source_tooltip = format!(
@@ -291,7 +332,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     );
 
                     row.col(|ui| {
-                        ui.label(t.txn_date.format("%Y-%m-%d").to_string())
+                        ui.label(t.txn_date.format("%b %-d, %y").to_string())
                             .on_hover_text(&source_tooltip);
                     });
                     row.col(|ui| {
@@ -317,43 +358,25 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         if t.is_one_off {
                             status_badge(ui, "1-OFF", theme_accent(WARN_AMBER, dark));
                         }
-                        ui.add(egui::Label::new(display).truncate())
-                            .on_hover_text(&source_tooltip);
+                        if ui
+                            .add(
+                                egui::Button::new(display)
+                                    .frame_when_inactive(false)
+                                    .truncate(),
+                            )
+                            .on_hover_text(&source_tooltip)
+                            .clicked()
+                        {
+                            detail = Some(t.id);
+                        }
                     });
                     row.col(|ui| {
-                        let mut selected = t.category_id;
-                        let curr_lbl = selected
-                            .and_then(|cid| cat_map.get(&cid).cloned())
-                            .unwrap_or_else(|| "Uncategorized".into());
-                        let combo_w = (ui.available_width() - 4.0).clamp(120.0, 150.0);
-                        egui::ComboBox::from_id_salt(format!("txn_cat_{}", t.id))
-                            .width(combo_w)
-                            .truncate()
-                            .selected_text(curr_lbl)
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                            .show_ui(ui, |ui| {
-                                let filter = super::category_search(ui).to_lowercase();
-                                if "uncategorized".contains(&filter)
-                                    && ui
-                                        .selectable_value(&mut selected, None, "Uncategorized")
-                                        .clicked()
-                                {
-                                    ui.close();
-                                }
-                                for c in &categories {
-                                    if let Some(lbl) = cat_map.get(&c.id) {
-                                        if lbl.to_lowercase().contains(&filter)
-                                            && ui
-                                                .selectable_value(&mut selected, Some(c.id), lbl)
-                                                .clicked()
-                                        {
-                                            ui.close();
-                                        }
-                                    }
-                                }
-                            });
-                        if selected != t.category_id {
-                            category_change = Some((t.id, selected));
+                        if item.split_count > 0 {
+                            if ui.link("Split categories").clicked() {
+                                detail = Some(t.id);
+                            }
+                        } else if let Some(change) = category_picker(ui, t, &cat_map, &categories) {
+                            category_change = Some((t.id, change));
                         }
                     });
                     row.col(|ui| {
@@ -393,36 +416,15 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         );
                     });
                     row.col(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
-                        if ui.small_button("Split").clicked() {
-                            open_split = Some((t.id, t.amount_cents));
-                        }
-                        let oo_lbl = if t.is_one_off { "Un-1off" } else { "1-off" };
-                        if ui.small_button(oo_lbl).clicked() {
-                            toggle_one_off = Some((t.id, !t.is_one_off));
-                        }
-                        let xfer_lbl = if t.transfer_group_id.is_some() {
-                            "Un-Xfer"
-                        } else {
-                            "Xfer"
-                        };
-                        if ui.small_button(xfer_lbl).clicked() {
-                            toggle_transfer = Some((t.id, t.transfer_group_id.is_none()));
-                        }
-                        if ui.small_button("Rule").clicked() {
-                            let pat = item
-                                .merchant_name
-                                .clone()
-                                .unwrap_or_else(|| t.clean_description.clone());
-                            open_rule = Some((pat, t.category_id));
+                        if ui.button("Details").clicked() {
+                            detail = Some(t.id);
                         }
                     });
                 });
             });
     };
 
-    const MIN_TABLE_WIDTH: f32 = 740.0;
+    const MIN_TABLE_WIDTH: f32 = 665.0;
     if avail_w < MIN_TABLE_WIDTH {
         egui::ScrollArea::horizontal()
             .id_salt("txns_table_hscroll")
@@ -439,6 +441,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         render_table(ui);
     }
 
+    if detail.is_some() {
+        app.txns_state.detail = detail;
+    }
     if let Some((txn_id, new_cat)) = category_change {
         match app
             .db
@@ -446,10 +451,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
         {
             Ok(()) => {
                 if new_cat.is_some() {
-                    app.set_toast(
-                        format!("Saved category & taught local AI (transaction #{})", txn_id),
-                        false,
-                    );
+                    app.set_toast(format!("Category saved for transaction #{}", txn_id), false);
                 } else {
                     app.set_toast(
                         format!("Cleared category on transaction #{}", txn_id),
@@ -461,67 +463,6 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             Err(e) => app.set_toast(format!("Failed to update category: {}", e), true),
         }
     }
-    if let Some((txn_id, val)) = toggle_one_off {
-        match app.db.set_transaction_one_off(txn_id, val) {
-            Ok(()) => app.mark_dirty(),
-            Err(e) => app.set_toast(format!("Failed to update one-off flag: {}", e), true),
-        }
-    }
-    if let Some((txn_id, mark)) = toggle_transfer {
-        let group = if mark {
-            Some(format!("manual-{}", uuid::Uuid::new_v4()))
-        } else {
-            None
-        };
-        match app
-            .db
-            .set_transaction_transfer_group(txn_id, group.as_deref())
-        {
-            Ok(()) => app.mark_dirty(),
-            Err(e) => app.set_toast(format!("Failed to update transfer link: {}", e), true),
-        }
-    }
-    if let Some((txn_id, total_cents)) = open_split {
-        let existing = app.db.get_transaction_splits(txn_id).unwrap_or_default();
-        app.txns_state.split_txn_id = Some(txn_id);
-        app.txns_state.split_txn_total = total_cents;
-        if existing.is_empty() {
-            let default_cat = categories.first().map(|c| c.id).unwrap_or(1);
-            let half = total_cents / 2;
-            let rest = total_cents - half;
-            app.txns_state.split_rows = vec![
-                (
-                    default_cat,
-                    format!("{:.2}", half as f64 / 100.0),
-                    String::new(),
-                ),
-                (
-                    default_cat,
-                    format!("{:.2}", rest as f64 / 100.0),
-                    String::new(),
-                ),
-            ];
-        } else {
-            app.txns_state.split_rows = existing
-                .into_iter()
-                .map(|s| {
-                    (
-                        s.category_id,
-                        format!("{:.2}", s.amount_cents as f64 / 100.0),
-                        s.notes.unwrap_or_default(),
-                    )
-                })
-                .collect();
-        }
-    }
-    if let Some((pat, cat)) = open_rule {
-        app.txns_state.rule_modal_open = true;
-        app.txns_state.rule_pattern = pat;
-        app.txns_state.rule_match_type = RuleMatchType::Contains;
-        app.txns_state.rule_category_id = cat.or_else(|| categories.first().map(|c| c.id));
-        app.txns_state.rule_priority = 110;
-    }
-
     let modal_max_w = (ui.ctx().content_rect().width() - 48.0).clamp(300.0, 560.0);
 
     // Split Transaction Modal
@@ -739,7 +680,242 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
     }
 }
 
-/// Parses every split row; `None` if any amount is blank or invalid so no row is silently dropped.
+fn category_picker(
+    ui: &mut Ui,
+    t: &crate::models::Transaction,
+    cat_map: &std::collections::HashMap<i64, String>,
+    categories: &[crate::models::Category],
+) -> Option<Option<i64>> {
+    let mut selected = t.category_id;
+    let curr_lbl = selected
+        .and_then(|cid| cat_map.get(&cid).cloned())
+        .unwrap_or_else(|| "Uncategorized".into());
+    let combo_w = (ui.available_width() - 4.0).clamp(108.0, 330.0);
+    egui::ComboBox::from_id_salt(format!("txn_cat_{}", t.id))
+        .width(combo_w)
+        .truncate()
+        .selected_text(curr_lbl)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            let filter = super::category_search(ui).to_lowercase();
+            if "uncategorized".contains(&filter)
+                && ui
+                    .selectable_value(&mut selected, None, "Uncategorized")
+                    .clicked()
+            {
+                ui.close();
+            }
+            for c in categories {
+                if let Some(lbl) = cat_map.get(&c.id) {
+                    if lbl.to_lowercase().contains(&filter)
+                        && ui
+                            .selectable_value(&mut selected, Some(c.id), lbl)
+                            .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+            }
+        });
+    (selected != t.category_id).then_some(selected)
+}
+
+pub(super) fn detail(app: &mut FinanceApp, ctx: &egui::Context) {
+    let id = egui::Id::unique("transaction_detail");
+    let progress = ctx.animate_bool_with_time(
+        id.with("open"),
+        app.txns_state.detail.is_some(),
+        ctx.global_style().animation_time,
+    );
+    let Some(txn_id) = app.txns_state.detail else {
+        return;
+    };
+    let Ok(Some(t)) = app.db.get_transaction(txn_id) else {
+        app.txns_state.detail = None;
+        return;
+    };
+    let categories = app.db.list_categories().unwrap_or_default();
+    let cat_map = app.db.category_display_map().unwrap_or_default();
+    let account = app
+        .db
+        .get_account(t.account_id)
+        .ok()
+        .flatten()
+        .map(|a| a.nickname)
+        .unwrap_or_default();
+    let merchant = t
+        .merchant_id
+        .and_then(|mid| app.db.get_merchant(mid).ok().flatten())
+        .map(|m| m.canonical_name)
+        .unwrap_or_else(|| t.clean_description.clone());
+    let splits = app.db.get_transaction_splits(txn_id).unwrap_or_default();
+    let mut toggle_one_off: Option<(i64, bool)> = None;
+    let mut toggle_transfer: Option<(i64, bool)> = None;
+    let mut open_split: Option<(i64, i64)> = None;
+    let mut open_rule: Option<(String, Option<i64>)> = None;
+
+    let mut close = false;
+    let screen = ctx.content_rect();
+    let area = egui::Modal::default_area(id)
+        .anchor(
+            egui::Align2::RIGHT_TOP,
+            egui::vec2((1. - progress) * 60., 0.),
+        )
+        .constrain(false);
+    let response = egui::Modal::new(id)
+        .area(area)
+        .frame(
+            egui::Frame::new()
+                .fill(ctx.global_style().visuals.window_fill)
+                .inner_margin(24),
+        )
+        .show(ctx, |ui| {
+            ui.set_width((screen.width() - 48.).min(370.));
+            ui.set_height(screen.height() - 48.);
+            ui.horizontal(|ui| {
+                ui.label(super::theme::display("Transaction", 19.));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close = ui.button("Close").clicked();
+                });
+            });
+            ui.separator();
+            egui::ScrollArea::vertical().id_salt(txn_id).show(ui, |ui| {
+                ui.label(super::theme::display(&merchant, 22.));
+                ui.label(super::theme::display(format_cents(t.amount_cents), 32.));
+                ui.label(format!("{}  ·  {account}", t.txn_date.format("%b %-d, %Y")));
+                ui.label(RichText::new(&t.raw_description).color(subtle_text_color(app.dark_mode)));
+                ui.separator();
+                ui.strong("Category");
+                if splits.is_empty() {
+                    if let Some(category) = category_picker(ui, &t, &cat_map, &categories) {
+                        match app.db.record_user_classification(
+                            txn_id,
+                            category,
+                            "transactions_ledger",
+                        ) {
+                            Ok(()) => app.mark_dirty(),
+                            Err(e) => app.set_toast(format!("Could not save category: {e}"), true),
+                        }
+                    }
+                    ui.label(format!(
+                        "{} · {:.0}% confidence",
+                        t.category_source,
+                        t.confidence * 100.
+                    ));
+                    if let Some(reason) = &t.review_reason {
+                        ui.label(reason);
+                    }
+                } else {
+                    for s in &splits {
+                        ui.label(format!(
+                            "{}   {}",
+                            cat_map
+                                .get(&s.category_id)
+                                .map_or("Unknown", String::as_str),
+                            format_cents(s.amount_cents)
+                        ));
+                    }
+                }
+                super::review_screen::purchase_detail(app, ui, txn_id);
+                ui.separator();
+                if ui
+                    .button(if t.is_one_off {
+                        "Include in regular spending"
+                    } else {
+                        "Mark as one-off"
+                    })
+                    .clicked()
+                {
+                    toggle_one_off = Some((t.id, !t.is_one_off));
+                }
+                if ui
+                    .button(if t.transfer_group_id.is_some() {
+                        "Remove transfer link"
+                    } else {
+                        "Mark as transfer"
+                    })
+                    .clicked()
+                {
+                    toggle_transfer = Some((t.id, t.transfer_group_id.is_none()));
+                }
+                if ui.button("Split transaction").clicked() {
+                    open_split = Some((t.id, t.amount_cents));
+                }
+                if ui.button("Create rule").clicked() {
+                    open_rule = Some((merchant, t.category_id));
+                }
+            });
+        });
+    if open_split.is_some() || open_rule.is_some() {
+        close = true;
+        app.active_screen = super::Screen::Transactions;
+    }
+    if close || response.should_close() {
+        app.txns_state.detail = None;
+    }
+    if let Some((txn_id, val)) = toggle_one_off {
+        match app.db.set_transaction_one_off(txn_id, val) {
+            Ok(()) => app.mark_dirty(),
+            Err(e) => app.set_toast(format!("Failed to update one-off flag: {}", e), true),
+        }
+    }
+    if let Some((txn_id, mark)) = toggle_transfer {
+        let group = if mark {
+            Some(format!("manual-{}", uuid::Uuid::new_v4()))
+        } else {
+            None
+        };
+        match app
+            .db
+            .set_transaction_transfer_group(txn_id, group.as_deref())
+        {
+            Ok(()) => app.mark_dirty(),
+            Err(e) => app.set_toast(format!("Failed to update transfer link: {}", e), true),
+        }
+    }
+    if let Some((txn_id, total_cents)) = open_split {
+        let existing = app.db.get_transaction_splits(txn_id).unwrap_or_default();
+        app.txns_state.split_txn_id = Some(txn_id);
+        app.txns_state.split_txn_total = total_cents;
+        if existing.is_empty() {
+            let default_cat = categories.first().map(|c| c.id).unwrap_or(1);
+            let half = total_cents / 2;
+            let rest = total_cents - half;
+            app.txns_state.split_rows = vec![
+                (
+                    default_cat,
+                    format!("{:.2}", half as f64 / 100.0),
+                    String::new(),
+                ),
+                (
+                    default_cat,
+                    format!("{:.2}", rest as f64 / 100.0),
+                    String::new(),
+                ),
+            ];
+        } else {
+            app.txns_state.split_rows = existing
+                .into_iter()
+                .map(|s| {
+                    (
+                        s.category_id,
+                        format!("{:.2}", s.amount_cents as f64 / 100.0),
+                        s.notes.unwrap_or_default(),
+                    )
+                })
+                .collect();
+        }
+    }
+    if let Some((pat, cat)) = open_rule {
+        app.txns_state.rule_modal_open = true;
+        app.txns_state.rule_pattern = pat;
+        app.txns_state.rule_match_type = RuleMatchType::Contains;
+        app.txns_state.rule_category_id = cat.or_else(|| categories.first().map(|c| c.id));
+        app.txns_state.rule_priority = 110;
+    }
+}
+
+/// Reject the whole split if any row has an invalid amount.
 fn parse_split_rows(rows: &[(i64, String, String)]) -> Option<Vec<(i64, i64, Option<String>)>> {
     rows.iter()
         .map(|(cid, a, n)| {
@@ -863,6 +1039,7 @@ mod tests {
         app.txns_state.rule_modal_open = true;
         app.txns_state.rule_pattern = "ARTISAN COFFEE".into();
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         for (w, h) in [(960.0_f32, 640.0_f32), (1280.0, 800.0), (1920.0, 1080.0)] {
             let raw = egui::RawInput {
                 screen_rect: Some(egui::Rect::from_min_size(
@@ -882,6 +1059,7 @@ mod tests {
     fn transaction_columns_stay_visible_when_window_resizes() {
         let mut app = make_test_app();
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         for (w, h) in [
             (1920.0, 1080.0),
             (960.0, 640.0),
@@ -905,7 +1083,7 @@ mod tests {
                 "Amount",
                 "Confidence",
                 "Actions",
-                "Rule",
+                "Details",
             ] {
                 assert!(
                     output.shapes.iter().any(|shape| {

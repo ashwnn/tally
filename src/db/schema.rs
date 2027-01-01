@@ -587,6 +587,15 @@ pub fn migrations() -> Migrations<'static> {
         "#,
         ),
         M::up(super::seed::EXPANDED_CATEGORY_DEFAULTS),
+        M::up(
+            "CREATE TABLE purchase_reviews (
+                transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
+                reason TEXT,
+                impulse INTEGER NOT NULL CHECK (impulse IN (0, 1)),
+                CHECK ((impulse = 1 AND reason IS NULL) OR
+                       (impulse = 0 AND reason IS NOT NULL AND length(trim(reason)) > 0))
+            );",
+        ),
     ])
 }
 

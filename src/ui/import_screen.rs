@@ -3,8 +3,8 @@ use crate::import::all_parsers;
 use crate::import::pipeline::{ImportOutcome, ImportSummary};
 use crate::models::{format_cents, Account};
 use crate::ui::theme::{
-    section_card, section_heading, semantic_color, status_badge, subtle_text_color, ACCENT_BLUE,
-    INCOME_GREEN, SPEND_RED, WARN_AMBER,
+    section_card, semantic_color, status_badge, subtle_text_color, ACCENT_BLUE, INCOME_GREEN,
+    SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
 use crate::{import_and_categorize_file, BatchFileRequest};
@@ -38,12 +38,6 @@ pub enum ImportEntryStatus {
 }
 
 pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
-    section_heading(
-        ui,
-        "Import Statements",
-        "Drop RBC (Savings, Chequing, Visa/Mastercard) PDFs or Amex Canada CSV exports anywhere in the window. Files are hashed, reconciled, deduplicated, and archived locally.",
-    );
-
     let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
     let bg_busy = app.is_background_busy();
     let dark = ui.visuals().dark_mode;
@@ -84,9 +78,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(if hovering {
-                                "Release files to open the Upload Dialog"
+                                "Release to review files"
                             } else {
-                                "Drag & Drop PDF or CSV Statements Anywhere"
+                                "Drop your statements here"
                             })
                             .size(16.0)
                             .strong(),
@@ -94,7 +88,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                         ui.add_space(4.0);
                         ui.label(
                             RichText::new(
-                                "Supported: RBC Savings PDF • RBC Chequing PDF • RBC Visa/Mastercard PDF • Amex Canada CSV",
+                                "RBC bank or credit card PDFs · Amex Canada CSV",
                             )
                             .size(12.0)
                             .color(subtle),
@@ -105,11 +99,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                             .add_sized(
                                 Vec2::new(200.0, 32.0),
                                 egui::Button::new(
-                                    RichText::new("Choose Statement Files…")
+                                    RichText::new("Choose files…")
                                         .strong()
                                         .color(Color32::WHITE),
                                 )
-                                .fill(accent_blue),
+                                .fill(super::theme::PRIMARY),
                             )
                             .clicked()
                         {
@@ -122,10 +116,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                         }
 
                         ui.add_space(6.0);
-                        ui.checkbox(
-                            &mut app.use_ollama_on_import,
-                            "Categorize with local AI (llama.cpp / Ollama / in-app model) on import",
-                        );
+                        ui.label(RichText::new("Import both sides together. Matched transfers and card payments won’t count as spending or income.").color(subtle));
                     });
                 });
 
@@ -213,9 +204,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                     if app.import_log.len() > 1 && batch_cascade.total > 0 {
                         ui.label(
                             RichText::new(format!(
-                                "Latest Batch Cascade ({} txns): {}",
+                                "Checked {} transactions · {} need a category review",
                                 batch_cascade.total,
-                                format_cascade_breakdown(batch_cascade)
+                                batch_cascade.needs_review
                             ))
                             .size(12.0)
                             .color(accent_blue),
@@ -304,8 +295,8 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                     if let Some(c) = cascade {
                                         ui.label(
                                             RichText::new(format!(
-                                                "Categorized: {}",
-                                                format_cascade_breakdown(c)
+                                                "Checked {} transactions · {} need a category review",
+                                                c.total, c.needs_review
                                             ))
                                             .size(11.5)
                                             .color(accent_blue),
@@ -759,6 +750,7 @@ mod tests {
 
     fn render_import(app: &mut FinanceApp) {
         let ctx = egui::Context::default();
+        crate::ui::theme::apply_theme(&ctx, true);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,

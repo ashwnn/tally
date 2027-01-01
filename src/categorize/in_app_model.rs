@@ -133,9 +133,99 @@ const STOP_WORDS: &[&str] = &[
     "org",
 ];
 
-/// Curated Canadian/North American cold-start prior samples covering all 34 default leaf
+/// Curated Canadian/North American cold-start prior samples covering all default leaf
 /// categories so `InAppMicroModel` provides accurate fallback predictions even on Day 1.
 const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
+    (
+        "COLLEGE TUITION ENROLMENT COURSE",
+        -95000,
+        "Education > Tuition & Courses",
+    ),
+    (
+        "CAMPUS BOOKSTORE TEXTBOOK RENTAL",
+        -8290,
+        "Education > Books & Supplies",
+    ),
+    (
+        "PET SUPPLIES DOG FOOD CAT KIBBLE",
+        -7250,
+        "Pets > Pet Food & Supplies",
+    ),
+    (
+        "VETERINARY ANIMAL CLINIC PET GROOMING",
+        -15000,
+        "Pets > Vet & Grooming",
+    ),
+    (
+        "FLOWER DELIVERY GIFT BASKET HALLMARK",
+        -4800,
+        "Gifts & Giving > Gifts",
+    ),
+    (
+        "CHARITABLE DONATION CHARITY CANADAHELPS",
+        -5000,
+        "Gifts & Giving > Charity & Donations",
+    ),
+    (
+        "COCKTAIL LOUNGE NIGHTCLUB BREWERY PUB",
+        -3600,
+        "Food > Bars & Nightlife",
+    ),
+    (
+        "FURNITURE WAYFAIR SOFA HOMEGOODS",
+        -32900,
+        "Shopping > Home & Furniture",
+    ),
+    (
+        "GITHUB COPILOT OPENAI CHATGPT ANTHROPIC SOFTWARE",
+        -2700,
+        "Shopping > Software & AI Tools",
+    ),
+    (
+        "BARBERSHOP HAIRCUT HAIR SALON",
+        -3500,
+        "Shopping > Hair & Grooming",
+    ),
+    (
+        "OPTOMETRIST EYEGLASSES DENTIST",
+        -17500,
+        "Health > Dental & Vision",
+    ),
+    (
+        "PSYCHOTHERAPY COUNSELLING THERAPIST",
+        -15200,
+        "Health > Mental Health & Therapy",
+    ),
+    (
+        "HULU PARAMOUNT PEACOCK STREAMING",
+        -1200,
+        "Entertainment > Streaming & Media",
+    ),
+    (
+        "STUDENT LOAN REPAYMENT AUTO LOAN",
+        -31600,
+        "Financial > Debt & Loan Payments",
+    ),
+    (
+        "VIATOR GUIDED TOUR VACATION PACKAGE",
+        -14500,
+        "Travel > Vacation & Activities",
+    ),
+    (
+        "FREELANCE PAYOUT UPWORK FIVERR",
+        70000,
+        "Income > Freelance & Side Income",
+    ),
+    (
+        "CHILD BENEFIT CARBON REBATE GST HST REBATE",
+        12500,
+        "Income > Government Benefits & Rebates",
+    ),
+    (
+        "EMERGENCY FUND CONTRIBUTION",
+        -20000,
+        "Savings > Emergency Fund",
+    ),
     // Food > Groceries
     ("SAVE-ON-FOODS SUPERMARKET", -9420, "Food > Groceries"),
     ("T&T SUPERMARKET GROCERY", -7650, "Food > Groceries"),
@@ -275,7 +365,7 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
     (
         "IMPARK EASYPARK PAYBYPHONE PARKING",
         -1250,
-        "Transportation > Gas & Parking",
+        "Transportation > Parking & Tolls",
     ),
     // Transportation > Auto Maintenance
     ("KAL TIRE", -16500, "Transportation > Auto Maintenance"),
@@ -342,7 +432,7 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
         "Shopping > Personal Care",
     ),
     // Health > Pharmacy & Medical
-    ("PACIFIC DENTAL", -24500, "Health > Pharmacy & Medical"),
+    ("PACIFIC DENTAL", -24500, "Health > Dental & Vision"),
     (
         "SHOPPERS DRUG MART REXALL PHARMACY",
         -3240,
@@ -377,7 +467,7 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
         "Entertainment > Subscriptions",
     ),
     (
-        "OPENAI CHATGPT APPLE ICLOUD UBER ONE",
+        "APPLE ICLOUD UBER ONE",
         -2800,
         "Entertainment > Subscriptions",
     ),
@@ -395,7 +485,7 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
     (
         "STEAMGAMES PLAYSTATION NINTENDO ARCADE",
         -5999,
-        "Entertainment > Events & Recreation",
+        "Entertainment > Gaming & Hobbies",
     ),
     // Entertainment > Alcohol & Cannabis
     ("BC LIQUOR", -4250, "Entertainment > Alcohol & Cannabis"),
@@ -571,15 +661,11 @@ const BUILTIN_PRIOR_SAMPLES: &[(&str, i64, &str)] = &[
     ),
     ("AUTODEPOSIT E-TRANSFER", 8500, "Transfers > e-Transfer"),
     // Savings > Investments & Contributions
-    (
-        "WEALTHSIMPLE TFSA",
-        -50000,
-        "Savings > Investments & Contributions",
-    ),
+    ("WEALTHSIMPLE TFSA", -50000, "Savings > Tax-Free (TFSA)"),
     (
         "QUESTRADE RRSP CONTRIBUTION",
         -75000,
-        "Savings > Investments & Contributions",
+        "Savings > Retirement (RRSP / 401k)",
     ),
     (
         "FHSA MUTUAL FUND INVESTMENT DEPOSIT",
@@ -692,8 +778,7 @@ impl InAppMicroModel {
             add_sample(r.category_id, &r.pattern, None, w);
         }
 
-        // 5. Cold-start bootstrap weight (0.85x): curated Canadian/North American priors covering
-        //    all 34 default leaf categories so Day-1 accuracy is high even with zero user history.
+        // Cold-start examples carry less weight than user corrections.
         let cat_path_to_id: HashMap<String, i64> = cat_labels
             .iter()
             .map(|(&id, label)| (label.to_ascii_lowercase(), id))
@@ -1213,13 +1298,19 @@ mod tests {
     }
 
     #[test]
-    fn day_one_cold_start_priors_cover_all_34_leaf_categories() {
+    fn day_one_cold_start_priors_cover_all_leaf_categories() {
         let db = Database::open_in_memory().unwrap();
         let model = InAppMicroModel::train(&db).unwrap();
         let stats = model.stats();
 
         assert!(BUILTIN_PRIOR_SAMPLES.len() >= 80);
-        assert_eq!(stats.categories_covered, 34);
+        let leaves = db
+            .list_categories()
+            .unwrap()
+            .into_iter()
+            .filter(|c| c.parent_id.is_some())
+            .count();
+        assert_eq!(stats.categories_covered, leaves);
         assert_eq!(stats.learning_examples_used, 0);
 
         let cases = [
@@ -1239,7 +1330,7 @@ mod tests {
                 "PACIFIC DENTAL",
                 "Pacific Dental",
                 -24500,
-                "Health > Pharmacy & Medical",
+                "Health > Dental & Vision",
             ),
             (
                 "THE HIVE BOULDERING GYM",
@@ -1257,7 +1348,7 @@ mod tests {
                 "WEALTHSIMPLE TFSA",
                 "Wealthsimple TFSA",
                 -50000,
-                "Savings > Investments & Contributions",
+                "Savings > Tax-Free (TFSA)",
             ),
             (
                 "CRA PERSONAL INCOME TAX",

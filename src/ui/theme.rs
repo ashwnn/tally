@@ -3,7 +3,8 @@ use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, Ui, Vec2};
 // Slightly desaturated for comfortable dark-mode readability.
 pub const INCOME_GREEN: Color32 = Color32::from_rgb(70, 190, 122);
 pub const SPEND_RED: Color32 = Color32::from_rgb(224, 99, 99);
-pub const ACCENT_BLUE: Color32 = Color32::from_rgb(79, 156, 249);
+pub const ACCENT_BLUE: Color32 = Color32::from_rgb(107, 165, 255);
+pub(super) const PRIMARY: Color32 = Color32::from_rgb(40, 98, 217);
 pub const WARN_AMBER: Color32 = Color32::from_rgb(242, 184, 75);
 pub const PURPLE_ACCENT: Color32 = Color32::from_rgb(166, 128, 255);
 pub const MUTED_TEXT: Color32 = Color32::from_rgb(148, 163, 184);
@@ -28,13 +29,13 @@ pub struct KpiItem<'a> {
     pub title: &'a str,
     pub value: String,
     pub subtitle: Option<String>,
-    /// Accent for the value and left edge; `None` uses normal text with no bar.
+    /// Optional semantic color for the value.
     pub accent: Option<Color32>,
 }
 
 fn card_fill(dark_mode: bool) -> Color32 {
     if dark_mode {
-        Color32::from_rgb(27, 32, 44)
+        Color32::from_rgb(25, 27, 33)
     } else {
         Color32::from_rgb(255, 255, 255)
     }
@@ -42,7 +43,7 @@ fn card_fill(dark_mode: bool) -> Color32 {
 
 fn card_border(dark_mode: bool) -> Color32 {
     if dark_mode {
-        Color32::from_rgb(39, 46, 61)
+        Color32::from_rgb(43, 46, 54)
     } else {
         Color32::from_rgb(218, 225, 236)
     }
@@ -79,7 +80,72 @@ pub fn semantic_color(color: Color32, dark_mode: bool) -> Color32 {
     }
 }
 
+pub(super) fn display(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text)
+        .family(egui::FontFamily::Name("Manrope".into()))
+        .size(size)
+}
+
+pub(super) fn icon(text: &str) -> RichText {
+    RichText::new(text)
+        .family(egui::FontFamily::Name("Lucide".into()))
+        .size(18.)
+}
+
+pub(super) fn tab(ui: &mut Ui, label: &str, selected: bool) -> bool {
+    let color = if selected {
+        ui.visuals().text_color()
+    } else {
+        subtle_text_color(ui.visuals().dark_mode)
+    };
+    let response = ui.add(
+        egui::Button::new(RichText::new(label).color(color).size(14.))
+            .frame_when_inactive(false)
+            .min_size(Vec2::new(0., 36.)),
+    );
+    if selected {
+        ui.painter().line_segment(
+            [response.rect.left_bottom(), response.rect.right_bottom()],
+            Stroke::new(2., semantic_color(ACCENT_BLUE, ui.visuals().dark_mode)),
+        );
+    }
+    response.clicked()
+}
+
+fn fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+    let mut fonts = FontDefinitions::default();
+    for (name, bytes) in [
+        (
+            "DM Sans",
+            include_bytes!("../../assets/fonts/dm-sans.ttf").as_slice(),
+        ),
+        (
+            "Manrope",
+            include_bytes!("../../assets/fonts/manrope.ttf").as_slice(),
+        ),
+        (
+            "Lucide",
+            include_bytes!("../../assets/fonts/lucide.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.into(), FontData::from_static(bytes).into());
+        let family = if name == "DM Sans" {
+            FontFamily::Proportional
+        } else {
+            FontFamily::Name(name.into())
+        };
+        let mut stack = fonts.families[&FontFamily::Proportional].clone();
+        stack.insert(0, name.into());
+        fonts.families.insert(family, stack);
+    }
+    ctx.set_fonts(fonts);
+}
+
 pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
+    fonts(ctx);
     let mut visuals = if dark_mode {
         egui::Visuals::dark()
     } else {
@@ -87,15 +153,15 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
     };
 
     if dark_mode {
-        visuals.panel_fill = Color32::from_rgb(17, 20, 27);
-        visuals.window_fill = Color32::from_rgb(22, 26, 35);
+        visuals.panel_fill = Color32::from_rgb(18, 20, 25);
+        visuals.window_fill = Color32::from_rgb(25, 27, 33);
         visuals.extreme_bg_color = Color32::from_rgb(13, 16, 22);
         visuals.faint_bg_color = Color32::from_rgb(26, 31, 42);
         visuals.override_text_color = Some(Color32::from_rgb(232, 238, 247));
-        visuals.selection.bg_fill = Color32::from_rgb(44, 92, 164);
+        visuals.selection.bg_fill = Color32::from_rgb(37, 52, 77);
         visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
         visuals.widgets.noninteractive.bg_stroke =
-            Stroke::new(1.0_f32, Color32::from_rgb(39, 46, 61));
+            Stroke::new(1.0_f32, Color32::from_rgb(43, 46, 54));
         visuals.widgets.inactive.bg_fill = Color32::from_rgb(30, 36, 48);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(66, 77, 100));
         visuals.widgets.hovered.bg_fill = Color32::from_rgb(41, 50, 66);
@@ -116,15 +182,24 @@ pub fn apply_theme(ctx: &egui::Context, dark_mode: bool) {
         visuals.widgets.active.bg_fill = Color32::from_rgb(205, 217, 235);
     }
 
-    visuals.window_corner_radius = CornerRadius::same(8);
+    visuals.widgets.inactive.weak_bg_fill = visuals.widgets.inactive.bg_fill;
+    visuals.widgets.hovered.weak_bg_fill = visuals.widgets.hovered.bg_fill;
+    visuals.widgets.active.weak_bg_fill = visuals.widgets.active.bg_fill;
+    visuals.widgets.inactive.bg_stroke = visuals.widgets.noninteractive.bg_stroke;
+    visuals.window_corner_radius = CornerRadius::same(12);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     ctx.global_style_mut(|style| {
         style.visuals = visuals;
-        style.spacing.item_spacing = egui::vec2(12.0, 9.0);
-        style.spacing.button_padding = egui::vec2(12.0, 6.0);
+        for key in [egui::TextStyle::Body, egui::TextStyle::Button] {
+            style
+                .text_styles
+                .insert(key, egui::FontId::proportional(14.));
+        }
+        style.spacing.item_spacing = egui::vec2(9.0, 8.0);
+        style.spacing.button_padding = egui::vec2(10.0, 6.0);
         style.spacing.window_margin = egui::Margin::same(16);
         style.spacing.interact_size.y = 26.0;
     });
@@ -151,12 +226,12 @@ pub fn kpi_card(ui: &mut Ui, title: &str, value: &str, subtitle: Option<&str>, a
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
             ui.set_min_size(Vec2::new(165.0, 68.0));
-            ui.label(RichText::new(title).size(11.0).color(sub_col));
+            ui.label(RichText::new(title).size(12.0).color(sub_col));
             ui.add_space(2.0);
             ui.label(RichText::new(value).size(21.0).strong().color(accent_col));
             if let Some(sub) = subtitle {
                 ui.add_space(2.0);
-                ui.label(RichText::new(sub).size(11.0).color(sub_col));
+                ui.label(RichText::new(sub).size(12.0).color(sub_col));
             }
         });
 }
@@ -217,7 +292,7 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                     .accent
                     .map(|c| semantic_color(c, dark))
                     .unwrap_or_else(|| ui.visuals().text_color());
-                let card = egui::Frame::new()
+                egui::Frame::new()
                     .fill(bg)
                     .stroke(Stroke::new(stroke_w, border))
                     .corner_radius(8.0)
@@ -229,7 +304,7 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                             ui.spacing_mut().item_spacing.y = 3.0;
                             ui.add(
                                 egui::Label::new(
-                                    RichText::new(item.title).size(11.0).color(sub_col),
+                                    RichText::new(item.title).size(12.0).color(sub_col),
                                 )
                                 .truncate(),
                             );
@@ -244,25 +319,13 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                             );
                             if let Some(ref sub) = item.subtitle {
                                 ui.add(
-                                    egui::Label::new(RichText::new(sub).size(11.0).color(sub_col))
+                                    egui::Label::new(RichText::new(sub).size(12.0).color(sub_col))
                                         .truncate(),
                                 )
                                 .on_hover_text(sub);
                             }
                         });
                     });
-                if item.accent.is_some() {
-                    let rect = card.response.rect;
-                    let x = rect.left() + stroke_w;
-                    ui.painter().rect_filled(
-                        Rect::from_min_max(
-                            egui::pos2(x, rect.top() + 9.0),
-                            egui::pos2(x + 3.0, rect.bottom() - 9.0),
-                        ),
-                        0.0,
-                        accent_col,
-                    );
-                }
             }
         });
     }
@@ -350,7 +413,7 @@ pub fn section_card(
             .inner_margin(egui::Margin::symmetric(margin_x, margin_y))
             .show(ui, |ui| {
                 ui.set_width(inner_w);
-                ui.label(RichText::new(title).size(15.5).strong());
+                ui.label(display(title, 17.));
                 if let Some(sub) = subtitle {
                     ui.label(RichText::new(sub).size(12.0).color(sub_col));
                 }
@@ -394,15 +457,8 @@ pub fn status_badge(ui: &mut Ui, text: &str, color: Color32) {
         .corner_radius(4.0)
         .inner_margin(egui::Margin::symmetric(6, 2))
         .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.0).strong().color(color));
+            ui.label(RichText::new(text).size(12.0).strong().color(color));
         });
-}
-
-pub fn section_heading(ui: &mut Ui, title: &str, subtitle: &str) {
-    let sub_col = subtle_text_color(ui.visuals().dark_mode);
-    ui.label(RichText::new(title).size(22.0).strong());
-    ui.label(RichText::new(subtitle).size(12.5).color(sub_col));
-    ui.add_space(8.0);
 }
 
 #[cfg(test)]
@@ -497,8 +553,8 @@ mod tests {
         for dark in [true, false] {
             apply_theme(&ctx, dark);
             let style = ctx.global_style();
-            assert_eq!(style.spacing.item_spacing, egui::vec2(12.0, 9.0));
-            assert_eq!(style.spacing.button_padding, egui::vec2(12.0, 6.0));
+            assert_eq!(style.spacing.item_spacing, egui::vec2(9.0, 8.0));
+            assert_eq!(style.spacing.button_padding, egui::vec2(10.0, 6.0));
             assert_eq!(style.spacing.window_margin, egui::Margin::same(16));
             assert_eq!(style.spacing.interact_size.y, 26.0);
             assert!(style.visuals.widgets.inactive.bg_stroke.width >= 1.0);

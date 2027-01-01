@@ -134,6 +134,8 @@ pub struct AppConfig {
     /// Persisted UI theme preference (default: dark).
     #[serde(default)]
     pub light_mode: bool,
+    #[serde(default)]
+    pub emergency_fund_months: Option<u8>,
 }
 
 impl Default for AppConfig {
@@ -172,6 +174,7 @@ impl AppConfig {
             llama_threads: None,
             auto_start_llama_server: default_auto_start_llama_server(),
             light_mode: false,
+            emergency_fund_months: None,
         }
     }
 
