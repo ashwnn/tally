@@ -1823,6 +1823,7 @@ fn seed_visual_test_db() -> SeededTestEnv {
             path: tmp_dir.path().join("Amex_Cobalt_1008_2025-10.csv"),
             filename: "Amex_Cobalt_1008_2025-10.csv".into(),
             status: ImportEntryStatus::Imported {
+                transfer_linking_deferred: false,
                 summary: Box::new(ImportSummary {
                     statement_id: stmt_amex,
                     account: amex.clone(),

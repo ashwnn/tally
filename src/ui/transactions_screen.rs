@@ -234,19 +234,19 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
     let avail_h = (ui.available_height() - 10.0).max(200.0);
     let avail_w = ui.available_width();
+    let compact = avail_w < 890.0;
 
     let mut render_table = |ui: &mut Ui| {
         TableBuilder::new(ui)
             .striped(true)
-            .resizable(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-            .column(Column::initial(82.0).at_least(76.0)) // Date
-            .column(Column::initial(122.0).at_least(96.0)) // Account
-            .column(Column::remainder().at_least(150.0)) // Merchant / Description
-            .column(Column::initial(160.0).at_least(130.0)) // Category
-            .column(Column::initial(84.0).at_least(74.0)) // Amount
-            .column(Column::initial(78.0).at_least(68.0)) // Source / Conf
-            .column(Column::initial(172.0).at_least(168.0)) // Actions
+            .column(Column::exact(if compact { 76.0 } else { 82.0 })) // Date
+            .column(Column::exact(if compact { 84.0 } else { 122.0 })) // Account
+            .column(Column::remainder().clip(true)) // Merchant / Description
+            .column(Column::exact(if compact { 130.0 } else { 160.0 })) // Category
+            .column(Column::exact(if compact { 74.0 } else { 84.0 })) // Amount
+            .column(Column::exact(78.0)) // Source / Conf
+            .column(Column::exact(176.0)) // Actions
             .max_scroll_height(avail_h)
             .header(24.0, |mut header| {
                 header.col(|ui| {
@@ -422,14 +422,18 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
             });
     };
 
-    if avail_w < 890.0 {
+    const MIN_TABLE_WIDTH: f32 = 740.0;
+    if avail_w < MIN_TABLE_WIDTH {
         egui::ScrollArea::horizontal()
             .id_salt("txns_table_hscroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.set_min_width(890.0);
-                render_table(ui);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(MIN_TABLE_WIDTH, ui.available_height()),
+                    egui::Layout::top_down(egui::Align::Min),
+                    &mut render_table,
+                );
             });
     } else {
         render_table(ui);
@@ -871,6 +875,48 @@ mod tests {
                 app.render_ui(ui);
             });
             output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn transaction_columns_stay_visible_when_window_resizes() {
+        let mut app = make_test_app();
+        let ctx = egui::Context::default();
+        for (w, h) in [
+            (1920.0, 1080.0),
+            (960.0, 640.0),
+            (1280.0, 820.0),
+            (1920.0, 1080.0),
+        ] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(w, h),
+                    )),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            );
+            output.textures_delta.clear();
+            for label in [
+                "Merchant",
+                "Category",
+                "Amount",
+                "Confidence",
+                "Actions",
+                "Rule",
+            ] {
+                assert!(
+                    output.shapes.iter().any(|shape| {
+                        matches!(&shape.shape, egui::Shape::Text(text)
+                            if text.galley.text() == label
+                                && text.pos.x + text.galley.size().x <= w
+                                && text.pos.x + text.galley.size().x <= shape.clip_rect.right() + 1.0)
+                    }),
+                    "{label} is clipped or off-screen after resizing to {w}×{h}"
+                );
+            }
         }
     }
 

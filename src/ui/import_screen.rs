@@ -23,6 +23,7 @@ pub enum ImportEntryStatus {
     Imported {
         summary: Box<ImportSummary>,
         cascade: Option<CascadeStats>,
+        transfer_linking_deferred: bool,
     },
     SkippedDuplicate {
         sha256: String,
@@ -276,7 +277,11 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                             });
 
                             match &mut entry.status {
-                                ImportEntryStatus::Imported { summary, cascade } => {
+                                ImportEntryStatus::Imported {
+                                    summary,
+                                    cascade,
+                                    transfer_linking_deferred,
+                                } => {
                                     ui.label(
                                         RichText::new(format!(
                                             "Format: {} ({})  •  Account: {}  •  Period: {} to {}",
@@ -290,12 +295,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui, ctx: &egui::Context) {
                                         .color(subtle),
                                     );
                                     ui.label(
-                                        RichText::new(format!(
-                                            "Rows parsed: {}  •  Inserted: {}  •  Duplicates skipped: {}  •  Transfers linked: {}",
-                                            summary.total_parsed,
-                                            summary.inserted_count,
-                                            summary.skipped_duplicates,
-                                            summary.linked_transfers
+                                        RichText::new(format_import_receipt(
+                                            summary,
+                                            *transfer_linking_deferred,
                                         ))
                                         .size(12.0),
                                     );
@@ -611,6 +613,21 @@ struct SessionLogSummary {
     total_inserted_txns: usize,
 }
 
+pub(super) fn format_import_receipt(
+    summary: &ImportSummary,
+    transfer_linking_deferred: bool,
+) -> String {
+    let rows = format!(
+        "Rows parsed: {}  •  Inserted: {}  •  Duplicates skipped: {}",
+        summary.total_parsed, summary.inserted_count, summary.skipped_duplicates
+    );
+    if transfer_linking_deferred {
+        rows
+    } else {
+        format!("{rows}  •  Transfers linked: {}", summary.linked_transfers)
+    }
+}
+
 fn summarize_session_log(entries: &[ImportLogEntry]) -> SessionLogSummary {
     let mut s = SessionLogSummary {
         total_files: entries.len(),
@@ -689,6 +706,7 @@ pub fn run_import(
                     status: ImportEntryStatus::Imported {
                         summary,
                         cascade: full.cascade,
+                        transfer_linking_deferred: false,
                     },
                 }
             }

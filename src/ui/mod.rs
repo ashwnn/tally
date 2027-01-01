@@ -1277,6 +1277,7 @@ fn outcome_to_log_entry(
             status: ImportEntryStatus::Imported {
                 summary,
                 cascade: None,
+                transfer_linking_deferred: true,
             },
         },
         Ok(ImportOutcome::SkippedDuplicateFile {
@@ -1542,6 +1543,21 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             app.import_log[0].status,
             ImportEntryStatus::Imported { .. }
         ));
+        let ImportEntryStatus::Imported {
+            ref summary,
+            transfer_linking_deferred,
+            ..
+        } = app.import_log[0].status
+        else {
+            unreachable!();
+        };
+        assert_eq!(
+            import_screen::format_import_receipt(summary, transfer_linking_deferred),
+            "Rows parsed: 1  •  Inserted: 1  •  Duplicates skipped: 0"
+        );
+        assert!(
+            import_screen::format_import_receipt(summary, false).ends_with("Transfers linked: 0")
+        );
         assert!(app.db_revision > 0);
     }
 
