@@ -1105,6 +1105,51 @@ fn render_budgets_card(
     );
 }
 
+fn annualize_window_spend(cents: i64, days: i64) -> i64 {
+    let days = i128::from(days.max(1));
+    let yearly_cents = (i128::from(cents) * 365 + days / 2) / days;
+    yearly_cents.min(i128::from(i64::MAX)) as i64
+}
+
+fn render_annualized_impact(ui: &mut Ui, analysis: &DetailedSpendingAnalysis) {
+    let breakdown = &analysis.breakdown;
+    let days = (breakdown.end_date - breakdown.start_date).num_days() + 1;
+    let annual_cost = |cents| format!("{} / yr", format_cents(annualize_window_spend(cents, days)));
+    let mut items = vec![KpiItem {
+        title: "Spending at this pace",
+        value: format!(
+            "{} / yr",
+            format_cents(analysis.daily_avg_cents.saturating_mul(365))
+        ),
+        subtitle: Some(format!("{} / day", format_cents(analysis.daily_avg_cents))),
+        accent: Some(SPEND_RED),
+    }];
+    if let Some(category) = breakdown.categories.iter().find(|c| {
+        c.kind == CategoryKind::Discretionary && c.category_id.is_some() && c.spend_cents > 0
+    }) {
+        items.push(KpiItem {
+            title: "Top discretionary category",
+            value: annual_cost(category.spend_cents),
+            subtitle: Some(category.category_name.clone()),
+            accent: Some(WARN_AMBER),
+        });
+    }
+    if let Some(merchant) = breakdown.merchants.first().filter(|m| m.spend_cents > 0) {
+        items.push(KpiItem {
+            title: "Top merchant",
+            value: annual_cost(merchant.spend_cents),
+            subtitle: Some(merchant.merchant_name.clone()),
+            accent: Some(PURPLE_ACCENT),
+        });
+    }
+    section_card(
+        ui,
+        "Annualized Impact",
+        Some("If spending in the selected period continued for a full year."),
+        |ui| kpi_card_grid(ui, &items, 185.0),
+    );
+}
+
 #[allow(clippy::too_many_arguments)]
 fn render_overview_tab(
     ui: &mut Ui,
@@ -1336,6 +1381,9 @@ fn render_overview_tab(
         },
     );
 
+    ui.add_space(12.0);
+
+    render_annualized_impact(ui, analysis);
     ui.add_space(12.0);
 
     // A2. "Budgets" — monthly limits vs month-to-date spend.
@@ -1852,16 +1900,18 @@ fn render_trends_tab(
                         plot_ui.line(
                             Line::new("", prev_pts)
                                 .name("Previous Period")
-                                .color(MUTED_TEXT)
-                                .width(2.0_f32)
-                                .style(LineStyle::Dashed { length: 6.0 }),
+                                .color(accent_for_theme(MUTED_TEXT, dark))
+                                .width(2.0)
+                                .style(LineStyle::dashed_dense()),
                         );
                     }
                     plot_ui.line(
                         Line::new("", curr_pts)
                             .name("Current Period")
-                            .color(ACCENT_BLUE)
-                            .width(2.6_f32),
+                            .color(accent_for_theme(ACCENT_BLUE, dark))
+                            .width(2.5)
+                            .fill(0.0)
+                            .fill_alpha(0.15),
                     );
                 });
         },
@@ -1957,20 +2007,22 @@ fn render_trends_tab(
                             plot_ui.line(
                                 Line::new("", total_pts)
                                     .name("Total Spend")
-                                    .color(SPEND_RED)
-                                    .width(2.5_f32),
+                                    .color(accent_for_theme(SPEND_RED, dark))
+                                    .width(2.5)
+                                    .fill(0.0)
+                                    .fill_alpha(0.15),
                             );
                             plot_ui.line(
                                 Line::new("", ess_pts)
                                     .name("Essential")
-                                    .color(ACCENT_BLUE)
-                                    .width(2.0_f32),
+                                    .color(accent_for_theme(ACCENT_BLUE, dark))
+                                    .width(2.5),
                             );
                             plot_ui.line(
                                 Line::new("", disc_pts)
                                     .name("Discretionary")
-                                    .color(PURPLE_ACCENT)
-                                    .width(2.0_f32),
+                                    .color(accent_for_theme(PURPLE_ACCENT, dark))
+                                    .width(2.5),
                             );
                         }
                         TrendChartMode::TopCategories => {
@@ -1996,7 +2048,7 @@ fn render_trends_tab(
                                     Line::new("", pts)
                                         .name(short_cat_label(cat_name))
                                         .color(col)
-                                        .width(2.2_f32),
+                                        .width(2.5),
                                 );
                             }
                         }
@@ -2078,15 +2130,18 @@ fn render_trends_tab(
                 .y_axis_formatter(|mark, _| format_axis_dollars(mark.value, false))
                 .show(ui, |plot_ui| {
                     for d in &analysis.weekday_spending {
-                        let col = if d.weekday_index == peak_idx && d.total_cents > 0 {
-                            WARN_AMBER
-                        } else {
-                            ACCENT_BLUE
-                        };
+                        let col = accent_for_theme(
+                            if d.weekday_index == peak_idx && d.total_cents > 0 {
+                                WARN_AMBER
+                            } else {
+                                ACCENT_BLUE
+                            },
+                            dark,
+                        );
                         let bar = Bar::new(d.weekday_index as f64, d.total_cents as f64 / 100.0)
                             .width(0.58)
-                            .fill(col)
-                            .stroke(Stroke::new(1.0_f32, col))
+                            .fill(col.gamma_multiply(0.55))
+                            .stroke(Stroke::new(1.0, col))
                             .name(format!(
                                 "{} • {} txns (avg {})",
                                 d.label,
@@ -2826,6 +2881,13 @@ fn truncate_axis_label(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn annualized_window_spend_scales_by_calendar_days() {
+        assert_eq!(annualize_window_spend(30_000, 30), 365_000);
+        assert_eq!(annualize_window_spend(1_000, 31), 11_774);
+        assert_eq!(annualize_window_spend(0, 0), 0);
+        assert_eq!(annualize_window_spend(i64::MAX, 1), i64::MAX);
+    }
     #[test]
     fn bridge_drill_range_spans_both_months_in_order() {
         let d = |y, m, day| NaiveDate::from_ymd_opt(y, m, day).unwrap();

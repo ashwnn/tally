@@ -394,7 +394,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                     });
                     row.col(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.spacing_mut().button_padding = egui::vec2(5.0, 2.0);
+                        ui.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
                         if ui.small_button("Split").clicked() {
                             open_split = Some((t.id, t.amount_cents));
                         }
@@ -867,9 +867,10 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 app.render_ui(ui);
             });
+            output.textures_delta.clear();
         }
     }
 

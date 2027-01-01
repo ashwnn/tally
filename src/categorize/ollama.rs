@@ -157,9 +157,8 @@ impl OllamaClient {
             return self.embed_legacy(text);
         }
         let resp = ensure_success_status("Ollama /api/embed", resp)?;
-        let parsed: EmbedResponse = read_json(resp).map_err(|e| {
-            FinanceError::Ollama(format!("Failed to parse /api/embed JSON: {}", e))
-        })?;
+        let parsed: EmbedResponse = read_json(resp)
+            .map_err(|e| FinanceError::Ollama(format!("Failed to parse /api/embed JSON: {}", e)))?;
         if let Some(mut vecs) = parsed.embeddings {
             if let Some(first) = vecs.drain(..).next() {
                 if !first.is_empty() {
@@ -476,13 +475,7 @@ pub(crate) fn read_json<T: serde::de::DeserializeOwned>(resp: AgentResponse) -> 
 }
 
 pub(crate) fn error_body_snippet(resp: AgentResponse) -> String {
-    truncate_chars(
-        &resp
-            .into_body()
-            .read_to_string()
-            .unwrap_or_default(),
-        500,
-    )
+    truncate_chars(&resp.into_body().read_to_string().unwrap_or_default(), 500)
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {

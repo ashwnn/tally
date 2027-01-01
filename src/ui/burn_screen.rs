@@ -2,13 +2,23 @@ use crate::analytics::burn::{compute_burn, BurnReport, BurnWindow};
 use crate::analytics::cashflow::{compute_cash_flow, CashFlowSummary};
 use crate::models::format_cents;
 use crate::ui::theme::{
-    kpi_card_grid, section_card, section_heading, style_plot, KpiItem, ACCENT_BLUE, INCOME_GREEN,
-    MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
+    kpi_card_grid, section_card, section_heading, semantic_color, style_plot, KpiItem, ACCENT_BLUE,
+    INCOME_GREEN, MUTED_TEXT, PURPLE_ACCENT, SPEND_RED, WARN_AMBER,
 };
 use crate::ui::FinanceApp;
-use egui::{Color32, RichText, Ui};
-use egui_plot::{Bar, BarChart, Corner, Legend, Line, Plot, PlotPoints};
+use egui::{Color32, RichText, Stroke, Ui};
+use egui_plot::{Bar, BarChart, Corner, HLine, Legend, Line, LineStyle, Plot, PlotPoints};
 use std::collections::HashSet;
+
+fn savings_rate_accent(rate: f64) -> Color32 {
+    if rate < 10.0 {
+        SPEND_RED
+    } else if rate < 20.0 {
+        WARN_AMBER
+    } else {
+        INCOME_GREEN
+    }
+}
 
 fn format_axis_dollars(val: f64) -> String {
     if !val.is_finite() {
@@ -224,31 +234,36 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
 
             ui.add_space(10.0);
 
-            // Uniform responsive KPI grid
-            let yoy_sub = burn
-                .yoy_change_pct
-                .map(|p| format!("YoY: {:+.1}%", p))
-                .unwrap_or_else(|| format!("{}-month avg", burn.window_months));
-            let kpis = vec![
+            let wants_monthly = (burn.gross_monthly_cents - burn.essential_monthly_cents).max(0);
+            let wants_pct = if burn.gross_monthly_cents > 0 {
+                wants_monthly as f64 / burn.gross_monthly_cents as f64 * 100.0
+            } else {
+                0.0
+            };
+            let savings_accent = cf.trailing_12m_savings_rate_pct.map(savings_rate_accent);
+            let kpis = [
                 KpiItem {
-                    title: "Average monthly spending",
-                    value: format_cents(burn.gross_monthly_cents),
-                    subtitle: Some(yoy_sub),
-                    accent: None,
+                    title: "Annualized burn",
+                    value: format_cents(burn.gross_monthly_cents.saturating_mul(12)),
+                    subtitle: Some(format!(
+                        "{} / mo · {} / day",
+                        format_cents(burn.gross_monthly_cents),
+                        format_cents(burn.gross_monthly_cents / 30)
+                    )),
+                    accent: Some(if cf.trailing_12m_saved_cents < 0 { SPEND_RED } else { WARN_AMBER }),
+                },
+                KpiItem {
+                    title: "Discretionary bleed",
+                    value: format_cents(wants_monthly),
+                    subtitle: Some(format!("{wants_pct:.0}% of spend · {} / yr",
+                        format_cents(wants_monthly.saturating_mul(12))
+                    )),
+                    accent: if wants_pct > 40.0 { Some(SPEND_RED) } else if wants_pct > 25.0 { Some(WARN_AMBER) } else { None },
                 },
                 KpiItem {
                     title: "Essentials per month",
                     value: format_cents(burn.essential_monthly_cents),
                     subtitle: Some("Needs only (housing, food, transit)".into()),
-                    accent: None,
-                },
-                KpiItem {
-                    title: "Typical month (excl. big one-offs)",
-                    value: format_cents(burn.trimmed_median_monthly_cents),
-                    subtitle: Some(format!(
-                        "Mean excluding one-offs: {}",
-                        format_cents(burn.trimmed_mean_monthly_cents)
-                    )),
                     accent: None,
                 },
                 KpiItem {
@@ -261,7 +276,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         "Saved: {}/mo",
                         format_cents(cf.trailing_12m_avg_monthly_savings_cents)
                     )),
-                    accent: Some(INCOME_GREEN),
+                    accent: savings_accent,
                 },
                 KpiItem {
                     title: "Runway",
@@ -273,7 +288,9 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                         "Liquid savings {} ÷ essential spending",
                         format_cents(cf.liquid_assets_cents)
                     )),
-                    accent: Some(PURPLE_ACCENT),
+                    accent: cf.runway_months.and_then(|months| {
+                        if months < 0.0 { Some(SPEND_RED) } else { savings_accent }
+                    }),
                 },
             ];
             kpi_card_grid(ui, &kpis, 185.0);
@@ -330,6 +347,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .map(|(i, p)| [i as f64, p.rolling_3m_gross_cents as f64 / 100.0])
                             .collect();
 
+                        let dark = ui.visuals().dark_mode;
                         style_plot(Plot::new("burn_trend_plot"))
                             .height(230.0)
                             .allow_scroll(false)
@@ -351,25 +369,35 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                     Line::new("", gross_pts)
                                         .name("Monthly spending")
                                         .color(SPEND_RED)
-                                        .width(2.0_f32),
+                                        .width(2.5)
+                                        .fill(0.0)
+                                        .fill_alpha(0.14),
                                 );
                                 plot_ui.line(
                                     Line::new("", rolling_pts)
                                         .name("3M Rolling Avg")
                                         .color(PURPLE_ACCENT)
-                                        .width(2.5_f32),
+                                        .width(2.5)
+                                        .fill(0.0)
+                                        .fill_alpha(0.14),
                                 );
                                 plot_ui.line(
                                     Line::new("", trimmed_pts)
                                         .name("Typical month")
                                         .color(ACCENT_BLUE)
-                                        .width(1.8_f32),
+                                        .width(2.5),
                                 );
                                 plot_ui.line(
                                     Line::new("", essential_pts)
                                         .name("Essentials")
                                         .color(WARN_AMBER)
-                                        .width(1.8_f32),
+                                        .width(2.5),
+                                );
+                                plot_ui.hline(
+                                    HLine::new("Window average", burn.gross_monthly_cents as f64 / 100.0)
+                                        .color(semantic_color(MUTED_TEXT, dark))
+                                        .width(1.5)
+                                        .style(LineStyle::dashed_dense()),
                                 );
                             });
                     }
@@ -401,12 +429,20 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                                 )
                             })
                             .collect();
+                        let dark = ui.visuals().dark_mode;
+                        let bar = |x, cents, color| {
+                            let color = semantic_color(color, dark);
+                            Bar::new(x, cents as f64 / 100.0)
+                                .width(0.22)
+                                .fill(color.gamma_multiply(0.55))
+                                .stroke(Stroke::new(1.0, color))
+                        };
                         let inc_bars: Vec<Bar> = cf
                             .monthly
                             .iter()
                             .enumerate()
                             .map(|(i, m)| {
-                                Bar::new(i as f64 - 0.22, m.income_cents as f64 / 100.0).width(0.22)
+                                bar(i as f64 - 0.22, m.income_cents, INCOME_GREEN)
                             })
                             .collect();
                         let spend_bars: Vec<Bar> = cf
@@ -414,7 +450,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .iter()
                             .enumerate()
                             .map(|(i, m)| {
-                                Bar::new(i as f64, m.spending_cents as f64 / 100.0).width(0.22)
+                                bar(i as f64, m.spending_cents, SPEND_RED)
                             })
                             .collect();
                         let saved_bars: Vec<Bar> = cf
@@ -422,7 +458,7 @@ pub fn show(app: &mut FinanceApp, ui: &mut Ui) {
                             .iter()
                             .enumerate()
                             .map(|(i, m)| {
-                                Bar::new(i as f64 + 0.22, m.saved_cents as f64 / 100.0).width(0.22)
+                                bar(i as f64 + 0.22, m.saved_cents, ACCENT_BLUE)
                             })
                             .collect();
 
@@ -528,6 +564,15 @@ mod tests {
     }
 
     #[test]
+    fn savings_rate_accent_marks_urgency_thresholds() {
+        assert_eq!(savings_rate_accent(-2.0), SPEND_RED);
+        assert_eq!(savings_rate_accent(9.9), SPEND_RED);
+        assert_eq!(savings_rate_accent(10.0), WARN_AMBER);
+        assert_eq!(savings_rate_accent(19.9), WARN_AMBER);
+        assert_eq!(savings_rate_accent(20.0), INCOME_GREEN);
+    }
+
+    #[test]
     fn burn_screen_renders_cleanly_across_resolutions() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = AppConfig::from_data_dir(tmp.keep());
@@ -613,9 +658,10 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 app.render_ui(ui);
             });
+            output.textures_delta.clear();
         }
 
         let original_runway = app
@@ -631,7 +677,8 @@ mod tests {
             .unwrap()
             .cash_flow
             .runway_months = Some(-1.0);
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
+        output.textures_delta.clear();
         assert_eq!(
             app.burn_state
                 .cache
@@ -643,7 +690,8 @@ mod tests {
         );
 
         app.mark_dirty();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| app.render_ui(ui));
+        output.textures_delta.clear();
         assert_eq!(
             app.burn_state
                 .cache

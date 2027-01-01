@@ -474,8 +474,18 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
         txn_id_b: i64,
     }
 
+    let accounts: HashMap<i64, Account> =
+        db.list_accounts()?.into_iter().map(|a| (a.id, a)).collect();
+    let account_types: Vec<_> = candidates
+        .iter()
+        .map(|v| accounts.get(&v.txn.account_id).map(|a| a.account_type))
+        .collect();
+    let dates = |idx: usize| {
+        let txn = &candidates[idx].txn;
+        std::iter::once(txn.txn_date).chain(txn.post_date.filter(|&date| date != txn.txn_date))
+    };
     let mut pairs: Vec<PairCandidate> = Vec::new();
-    let three_days = chrono::Duration::days(3);
+    let seven_days = chrono::Duration::days(7);
 
     for (outflows, inflows) in buckets.into_values() {
         if outflows.is_empty() || inflows.is_empty() {
@@ -486,47 +496,59 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
             .into_iter()
             .map(|idx| (idx, has_transfer_signal(candidates[idx])))
             .collect();
-        let mut inflow_sigs: Vec<(usize, bool)> = inflows
+        let mut inflow_dates: Vec<_> = inflows
             .into_iter()
-            .map(|idx| (idx, has_transfer_signal(candidates[idx])))
+            .flat_map(|idx| {
+                let signal = has_transfer_signal(candidates[idx]);
+                dates(idx).map(move |date| (date, idx, signal))
+            })
             .collect();
 
-        // Sort inflows by transaction date so each outflow only inspects the ±3 day window.
-        inflow_sigs.sort_unstable_by_key(|&(idx, _)| candidates[idx].txn.txn_date);
+        inflow_dates.sort_unstable_by_key(|&(date, _, _)| date);
 
         for (neg_idx, neg_sig) in outflow_sigs {
             let neg_txn = candidates[neg_idx];
-            let min_date = neg_txn
-                .txn
-                .txn_date
-                .checked_sub_signed(three_days)
-                .unwrap_or(NaiveDate::MIN);
-            let max_date = neg_txn
-                .txn
-                .txn_date
-                .checked_add_signed(three_days)
-                .unwrap_or(NaiveDate::MAX);
-
-            let start =
-                inflow_sigs.partition_point(|&(idx, _)| candidates[idx].txn.txn_date < min_date);
-
-            for &(pos_idx, pos_sig) in &inflow_sigs[start..] {
-                let pos_txn = candidates[pos_idx];
-                if pos_txn.txn.txn_date > max_date {
-                    break;
+            let mut nearby = HashMap::new();
+            for neg_date in dates(neg_idx) {
+                let min_date = neg_date
+                    .checked_sub_signed(seven_days)
+                    .unwrap_or(NaiveDate::MIN);
+                let max_date = neg_date
+                    .checked_add_signed(seven_days)
+                    .unwrap_or(NaiveDate::MAX);
+                let start = inflow_dates.partition_point(|&(date, _, _)| date < min_date);
+                for &(pos_date, pos_idx, pos_sig) in &inflow_dates[start..] {
+                    if pos_date > max_date {
+                        break;
+                    }
+                    let diff = (neg_date - pos_date).num_days().abs();
+                    let best = nearby.entry((pos_idx, pos_sig)).or_insert(diff);
+                    *best = (*best).min(diff);
                 }
+            }
+            for ((pos_idx, pos_sig), date_diff) in nearby {
+                let pos_txn = candidates[pos_idx];
                 if neg_txn.txn.account_id == pos_txn.txn.account_id {
                     continue;
                 }
 
-                let keyword_score = (neg_sig as u8) + (pos_sig as u8);
-                if keyword_score == 0 {
+                let neg_is_card = account_types[neg_idx].is_some_and(is_card);
+                let pos_is_card = account_types[pos_idx].is_some_and(is_card);
+                let max_diff = if neg_is_card || pos_is_card { 7 } else { 5 };
+                if date_diff > max_diff {
                     continue;
                 }
 
-                let date_diff = (neg_txn.txn.txn_date - pos_txn.txn.txn_date)
-                    .num_days()
-                    .abs();
+                let keyword_score = (neg_sig as u8) + (pos_sig as u8);
+                let plausible_unlabelled_payment = date_diff <= 3
+                    && pos_is_card
+                    && matches!(
+                        account_types[neg_idx],
+                        Some(AccountType::Chequing | AccountType::Savings)
+                    );
+                if keyword_score == 0 && !plausible_unlabelled_payment {
+                    continue;
+                }
 
                 // Preserve original (idx_a < idx_b) ordering for identical tie-breaking semantics.
                 let (idx_a, idx_b) = if neg_idx < pos_idx {
@@ -559,9 +581,6 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
             .then_with(|| p1.txn_id_a.cmp(&p2.txn_id_a))
             .then_with(|| p1.txn_id_b.cmp(&p2.txn_id_b))
     });
-
-    let accounts: HashMap<i64, Account> =
-        db.list_accounts()?.into_iter().map(|a| (a.id, a)).collect();
 
     let cc_payment_cat_id = db
         .find_category_by_path("Transfers > Credit Card Payment")?
@@ -603,7 +622,9 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
 
             if let Some(cat_id) = target_cat {
                 for leg in [a, b] {
-                    if leg.txn.category_id.is_none() {
+                    if leg.txn.category_source != CategorySource::User
+                        && leg.category_kind != Some(CategoryKind::Transfer)
+                    {
                         db.update_transaction_category(
                             leg.txn.id,
                             Some(cat_id),
@@ -637,6 +658,13 @@ pub fn link_internal_transfers(db: &Database) -> Result<usize> {
     }
 }
 
+fn is_card(account_type: AccountType) -> bool {
+    matches!(
+        account_type,
+        AccountType::CreditCard | AccountType::ChargeCard
+    )
+}
+
 fn has_transfer_signal(v: &TransactionView) -> bool {
     if v.category_kind == Some(CategoryKind::Transfer) {
         return true;
@@ -663,6 +691,36 @@ fn has_transfer_signal(v: &TransactionView) -> bool {
         "AUTOPAY",
         "PAIEMENT",
         "VIREMENT",
+        "MB-",
+        "WWW",
+        "TRF",
+        "PYMT",
+        "PMT",
+        "BILL",
+        "LOC PAY",
+        "TD ",
+        "BMO",
+        "SCOTIA",
+        "CIBC",
+        "TANGERINE",
+        "SIMPLII",
+        "WEALTHSIMPLE",
+        "EQ BANK",
+        "KOHO",
+        "ROGERS",
+        "MBNA",
+        "CAPITAL ONE",
+        "TRIANGLE",
+        "PC FINANCIAL",
+        "PRE-AUTH",
+        "E-TFR",
+        "INTERAC",
+        "SAVINGS",
+        "CHEQUING",
+        "CHECKING",
+        "THANK YOU",
+        "MC ",
+        "CARD PAY",
     ];
     KEYWORDS.iter().any(|kw| up.contains(kw))
 }
@@ -678,13 +736,7 @@ fn pick_transfer_category(
     let involves_card = [a.txn.account_id, b.txn.account_id].iter().any(|id| {
         accounts
             .get(id)
-            .map(|acc| {
-                matches!(
-                    acc.account_type,
-                    AccountType::CreditCard | AccountType::ChargeCard
-                )
-            })
-            .unwrap_or(false)
+            .is_some_and(|acc| is_card(acc.account_type))
     });
 
     let combined_upper = format!(
@@ -1064,6 +1116,25 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             other => panic!("unexpected: {:?}", other),
         };
         assert_eq!(sum1.linked_transfers, 0);
+        let expense = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
+        let outflow = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap()
+            .into_iter()
+            .find(|v| v.txn.raw_description.contains("FIND & SAVE"))
+            .unwrap();
+        db.update_transaction_category(
+            outflow.txn.id,
+            Some(expense.id),
+            CategorySource::Rule,
+            0.8,
+            false,
+            None,
+        )
+        .unwrap();
 
         let out2 = import_bytes_with_options(
             &db,
@@ -1087,10 +1158,153 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             .query_transactions(&TransactionFilter::default())
             .unwrap();
         assert!(before.iter().all(|v| v.txn.transfer_group_id.is_none()));
+        let inflow = before
+            .iter()
+            .find(|v| {
+                v.txn.account_id != outflow.txn.account_id
+                    && v.txn.amount_cents == -outflow.txn.amount_cents
+            })
+            .unwrap();
+        db.update_transaction_category(
+            inflow.txn.id,
+            Some(expense.id),
+            CategorySource::User,
+            1.0,
+            false,
+            None,
+        )
+        .unwrap();
 
         // Running link_internal_transfers once links the deferred pair.
         assert_eq!(link_internal_transfers(&db).unwrap(), 1);
         assert_eq!(link_internal_transfers(&db).unwrap(), 0);
+        let after = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
+        let updated = after.iter().find(|v| v.txn.id == outflow.txn.id).unwrap();
+        let preserved = after.iter().find(|v| v.txn.id == inflow.txn.id).unwrap();
+        assert_eq!(updated.category_kind, Some(CategoryKind::Transfer));
+        assert_eq!(preserved.txn.category_id, Some(expense.id));
+        assert_eq!(preserved.txn.category_source, CategorySource::User);
+        assert_eq!(
+            updated.txn.transfer_group_id,
+            preserved.txn.transfer_group_id
+        );
+    }
+
+    fn insert_transfer_leg(
+        db: &Database,
+        account_id: i64,
+        day: u32,
+        posted_day: Option<u32>,
+        amount: i64,
+        description: &str,
+    ) -> i64 {
+        let date = |day| NaiveDate::from_ymd_opt(2025, 1, day).unwrap();
+        db.insert_transaction_dedup(&NewTransaction {
+            account_id,
+            statement_id: None,
+            txn_date: date(day),
+            post_date: posted_day.map(date),
+            raw_description: description.into(),
+            clean_description: description.into(),
+            amount_cents: amount,
+            merchant_id: None,
+            category_id: None,
+            category_source: CategorySource::Uncategorized,
+            confidence: 0.0,
+            transfer_group_id: None,
+            fingerprint: format!("{account_id}-{day}-{amount}"),
+            reference: None,
+            fx_amount: None,
+            fx_currency: None,
+            source_page: None,
+            source_line: None,
+            merchant_city: None,
+            merchant_province: None,
+            merchant_country: None,
+        })
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn transfer_windows_use_the_closest_transaction_or_posting_dates() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Test Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let savings = db
+            .upsert_account("Test Bank", AccountType::Savings, "2000", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Test Card", AccountType::CreditCard, "3000", None, "CAD")
+            .unwrap();
+
+        let cases = [
+            (card.id, 6, None, None, true),         // Five days apart.
+            (card.id, 9, None, None, false),        // Outside the card window.
+            (card.id, 9, Some(17), Some(10), true), // Only posting dates bring these within seven days.
+            (savings.id, 6, None, None, true),      // Five days is allowed for deposits.
+            (savings.id, 7, None, None, false),     // Six days is not.
+        ];
+        let mut expected = Vec::new();
+        for (i, (account, day, bank_post, other_post, should_link)) in cases.into_iter().enumerate()
+        {
+            let amount = 1000 + i as i64;
+            let bank_leg = insert_transfer_leg(&db, bank.id, 1, bank_post, -amount, "MB-123");
+            let other_leg =
+                insert_transfer_leg(&db, account, day, other_post, amount, "Confirmation");
+            expected.push((bank_leg, other_leg, should_link));
+        }
+        assert_eq!(link_internal_transfers(&db).unwrap(), 3);
+        let txns = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
+        let group = |id| {
+            &txns
+                .iter()
+                .find(|v| v.txn.id == id)
+                .unwrap()
+                .txn
+                .transfer_group_id
+        };
+        for (a, b, should_link) in expected {
+            assert_eq!(group(a).is_some(), should_link);
+            assert_eq!(group(a), group(b));
+        }
+    }
+
+    #[test]
+    fn keywordless_pair_requires_a_deposit_outflow_and_card_inflow_within_three_days() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Test Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Test Card", AccountType::ChargeCard, "2000", None, "CAD")
+            .unwrap();
+        let outflow = insert_transfer_leg(&db, bank.id, 1, None, -3000, "Debit 123");
+        let inflow = insert_transfer_leg(&db, card.id, 4, None, 3000, "Credit 456");
+        insert_transfer_leg(&db, bank.id, 1, None, -4000, "Debit 234");
+        insert_transfer_leg(&db, card.id, 5, None, 4000, "Credit 567");
+        insert_transfer_leg(&db, card.id, 1, None, -5000, "Debit 345");
+        insert_transfer_leg(&db, bank.id, 2, None, 5000, "Credit 678");
+
+        assert_eq!(link_internal_transfers(&db).unwrap(), 1);
+        let txns = db
+            .query_transactions(&TransactionFilter::default())
+            .unwrap();
+        let linked: Vec<_> = txns
+            .iter()
+            .filter(|v| v.txn.transfer_group_id.is_some())
+            .collect();
+        assert_eq!(linked.len(), 2);
+        assert!(linked.iter().all(|v| [outflow, inflow].contains(&v.txn.id)));
+        assert_eq!(
+            linked[0].txn.transfer_group_id,
+            linked[1].txn.transfer_group_id
+        );
     }
 
     #[test]
@@ -1233,26 +1447,19 @@ Date,Date Processed,Description,Amount,Foreign Spend Amount,Commission,Exchange 
             .unwrap();
         }
 
-        // 3) 40 negative controls: transfer signal + equal abs amount, but either same account
-        //    or 5 days apart (> 3-day window), so none should link.
+        // 3) 40 negative controls: transfer signal + equal abs amount, but six days apart
+        //    across deposit accounts, so none should link.
         for c in 0..20i64 {
             let d = NaiveDate::from_ymd_opt(2025, 1, 1).unwrap() + chrono::Duration::days(c * 14);
             let amt = 77_700 + c * 100;
-            // >3 days apart across different accounts
+            let later = d + chrono::Duration::days(6);
             let desc_out = format!("ONLINE BANKING TRANSFER OUT FAR #{}", c);
             let desc_in = format!("ONLINE BANKING TRANSFER IN FAR #{}", c);
             let fp1 = compute_fingerprint(chequing.id, d, -amt, &desc_out, None, c as usize);
-            let fp2 = compute_fingerprint(
-                savings.id,
-                d + chrono::Duration::days(5),
-                amt,
-                &desc_in,
-                None,
-                c as usize,
-            );
+            let fp2 = compute_fingerprint(savings.id, later, amt, &desc_in, None, c as usize);
             for (acc_id, dt, a, desc, fp) in [
                 (chequing.id, d, -amt, desc_out, fp1),
-                (savings.id, d + chrono::Duration::days(5), amt, desc_in, fp2),
+                (savings.id, later, amt, desc_in, fp2),
             ] {
                 db.insert_transaction_dedup(&NewTransaction {
                     account_id: acc_id,

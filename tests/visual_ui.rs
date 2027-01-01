@@ -106,66 +106,67 @@ impl SoftwareRenderer {
 
     /// Apply `textures_delta.set` BEFORE rasterizing the current frame.
     /// Supports both full texture replacement (`pos == None`) and sub-rectangle updates (`pos == Some([px, py])`).
-    pub fn apply_textures_set(&mut self, delta: &egui::TexturesDelta) {
-        for (id, image_deltas) in &delta.set {
+    pub fn apply_textures_set(&mut self, delta: &mut egui::TexturesDelta) {
+        for (id, image_deltas) in delta.set.drain() {
             for image_delta in image_deltas {
-            let (src_w, src_h, src_pixels): (usize, usize, Vec<[u8; 4]>) = match &image_delta.image
-            {
-                egui::ImageData::Color(color_img) => (
-                    color_img.size()[0],
-                    color_img.size()[1],
-                    color_img.pixels().iter().map(|c| c.to_array()).collect(),
-                ),
-            };
+                let (src_w, src_h, src_pixels): (usize, usize, Vec<[u8; 4]>) =
+                    match &image_delta.image {
+                        egui::ImageData::Color(color_img) => (
+                            color_img.width(),
+                            color_img.height(),
+                            color_img.pixels().iter().map(|c| c.to_array()).collect(),
+                        ),
+                    };
 
-            if let Some([px, py]) = image_delta.pos {
-                if let Some(existing) = self.textures.get_mut(id) {
-                    let copy_w = src_w.min(existing.width.saturating_sub(px));
-                    let copy_h = src_h.min(existing.height.saturating_sub(py));
-                    for row in 0..copy_h {
-                        let src_row_start = row * src_w;
-                        let dst_row_start = (py + row) * existing.width + px;
-                        existing.pixels[dst_row_start..dst_row_start + copy_w]
-                            .copy_from_slice(&src_pixels[src_row_start..src_row_start + copy_w]);
+                if let Some([px, py]) = image_delta.pos {
+                    if let Some(existing) = self.textures.get_mut(&id) {
+                        let copy_w = src_w.min(existing.width.saturating_sub(px));
+                        let copy_h = src_h.min(existing.height.saturating_sub(py));
+                        for row in 0..copy_h {
+                            let src_row_start = row * src_w;
+                            let dst_row_start = (py + row) * existing.width + px;
+                            existing.pixels[dst_row_start..dst_row_start + copy_w].copy_from_slice(
+                                &src_pixels[src_row_start..src_row_start + copy_w],
+                            );
+                        }
+                    } else {
+                        // Fallback: allocate a texture large enough if a partial delta arrived first.
+                        let w = px + src_w;
+                        let h = py + src_h;
+                        let mut pixels = vec![[0u8; 4]; w * h];
+                        for row in 0..src_h {
+                            let src_row_start = row * src_w;
+                            let dst_row_start = (py + row) * w + px;
+                            pixels[dst_row_start..dst_row_start + src_w]
+                                .copy_from_slice(&src_pixels[src_row_start..src_row_start + src_w]);
+                        }
+                        self.textures.insert(
+                            id,
+                            SoftwareTexture {
+                                width: w,
+                                height: h,
+                                pixels,
+                            },
+                        );
                     }
                 } else {
-                    // Fallback: allocate a texture large enough if a partial delta arrived first.
-                    let w = px + src_w;
-                    let h = py + src_h;
-                    let mut pixels = vec![[0u8; 4]; w * h];
-                    for row in 0..src_h {
-                        let src_row_start = row * src_w;
-                        let dst_row_start = (py + row) * w + px;
-                        pixels[dst_row_start..dst_row_start + src_w]
-                            .copy_from_slice(&src_pixels[src_row_start..src_row_start + src_w]);
-                    }
                     self.textures.insert(
-                        *id,
+                        id,
                         SoftwareTexture {
-                            width: w,
-                            height: h,
-                            pixels,
+                            width: src_w,
+                            height: src_h,
+                            pixels: src_pixels,
                         },
                     );
                 }
-            } else {
-                self.textures.insert(
-                    *id,
-                    SoftwareTexture {
-                        width: src_w,
-                        height: src_h,
-                        pixels: src_pixels,
-                    },
-                );
-            }
             }
         }
     }
 
     /// Apply `textures_delta.free` AFTER rasterizing the current frame.
-    pub fn apply_textures_free(&mut self, delta: &egui::TexturesDelta) {
-        for id in &delta.free {
-            self.textures.remove(id);
+    pub fn apply_textures_free(&mut self, delta: &mut egui::TexturesDelta) {
+        for id in delta.free.drain() {
+            self.textures.remove(&id);
         }
     }
 
@@ -741,16 +742,17 @@ impl VisualHarness {
                 time: Some(self.frame_time),
                 ..Default::default()
             };
-            let output = self.ctx.run_ui(raw_input, |ui| app.render_ui(ui));
-            self.renderer.apply_textures_set(&output.textures_delta);
+            let mut output = self.ctx.run_ui(raw_input, |ui| app.render_ui(ui));
+            self.renderer.apply_textures_set(&mut output.textures_delta);
             if step < 2 {
-                self.renderer.apply_textures_free(&output.textures_delta);
+                self.renderer
+                    .apply_textures_free(&mut output.textures_delta);
             } else {
                 final_output = Some(output);
             }
         }
 
-        let output = final_output.expect("final warmup frame produced output");
+        let mut output = final_output.expect("final warmup frame produced output");
         let ppp = output.pixels_per_point;
         let primitives = self.ctx.tessellate(output.shapes, ppp);
 
@@ -762,7 +764,8 @@ impl VisualHarness {
             bg_color,
             &primitives,
         );
-        self.renderer.apply_textures_free(&output.textures_delta);
+        self.renderer
+            .apply_textures_free(&mut output.textures_delta);
 
         let (distinct_colors, luma_stddev) = audit_pixel_variance(&rgba, screen_name);
 
@@ -1905,7 +1908,7 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
         tex_id,
         egui::epaint::ImageDelta::full(base_img, egui::TextureOptions::LINEAR),
     );
-    renderer.apply_textures_set(&delta_full);
+    renderer.apply_textures_set(&mut delta_full);
 
     // 2) Partial 2x2 green sub-rect update at (2, 2)
     let patch_img = egui::ColorImage::filled([2, 2], Color32::from_rgb(40, 220, 60));
@@ -1914,7 +1917,7 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
         tex_id,
         egui::epaint::ImageDelta::partial([2, 2], patch_img, egui::TextureOptions::LINEAR),
     );
-    renderer.apply_textures_set(&delta_part);
+    renderer.apply_textures_set(&mut delta_part);
 
     let tex = renderer.textures.get(&tex_id).expect("texture present");
     assert_eq!(tex.pixels[0], [200, 40, 40, 255]);
@@ -1948,7 +1951,7 @@ fn software_renderer_handles_partial_texture_updates_and_png_encoding() {
     // 4) Free texture
     let mut delta_free = egui::TexturesDelta::default();
     delta_free.free(tex_id);
-    renderer.apply_textures_free(&delta_free);
+    renderer.apply_textures_free(&mut delta_free);
     assert!(!renderer.textures.contains_key(&tex_id));
 }
 

@@ -849,8 +849,8 @@ impl FinanceApp {
         }
 
         // Main screen content with comfortable inner padding
-        let central_frame =
-            egui::Frame::central_panel(&ui.global_style()).inner_margin(egui::Margin::symmetric(20, 16));
+        let central_frame = egui::Frame::central_panel(&ui.global_style())
+            .inner_margin(egui::Margin::symmetric(20, 16));
         egui::CentralPanel::default()
             .frame(central_frame)
             .show(ui, |ui| {
@@ -1476,7 +1476,8 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| app.render_ui(ui));
+            let mut output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+            output.textures_delta.clear();
         }
 
         // Test Upload Dialog + Drag Hover Overlay + Progress Bar simultaneously
@@ -1496,7 +1497,8 @@ mod tests {
             hovered_files: vec![egui::HoveredFile::default()],
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw_hover, |ui| app.render_ui(ui));
+        let mut output = ctx.run_ui(raw_hover, |ui| app.render_ui(ui));
+        output.textures_delta.clear();
     }
 
     #[test]

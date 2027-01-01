@@ -113,6 +113,34 @@ pub fn seed_defaults(conn: &Connection) -> Result<()> {
     }
 
     // Built-in rules (priority 10..49; user rules default to priority 100+)
+    let transfer_rules = [
+        ("MB-CREDIT CARD", "Credit Card Payment", 45),
+        ("CREDIT CARD PAYMENT", "Credit Card Payment", 45),
+        ("BILL PAYMENT", "Credit Card Payment", 35),
+        ("VISA PAYMENT", "Credit Card Payment", 45),
+        ("MASTERCARD PAYMENT", "Credit Card Payment", 45),
+        ("AUTOPAY", "Credit Card Payment", 40),
+        ("AUTOMATIC PAYMENT", "Credit Card Payment", 40),
+        ("MB-TRANSFER", "Account Transfer", 45),
+        ("WWW TRANSFER", "Account Transfer", 45),
+        ("TRANSFER TO", "Account Transfer", 35),
+        ("TRANSFER FROM", "Account Transfer", 35),
+        ("TFR-TO", "Account Transfer", 40),
+        ("TFR-FR", "Account Transfer", 40),
+        ("E-TFR", "e-Transfer", 35),
+        ("INTERAC E-TFR", "e-Transfer", 40),
+        ("LOC PAY", "Account Transfer", 40),
+    ];
+    for (pattern, category, priority) in transfer_rules {
+        if let Some(&cat_id) = ids.get(&format!("Transfers > {category}")) {
+            conn.execute(
+                "INSERT INTO rules (pattern, match_type, category_id, priority, created_from, enabled)
+                 VALUES (?1, 'contains', ?2, ?3, 'builtin', 1)",
+                params![pattern, cat_id, priority],
+            )?;
+        }
+    }
+
     let builtin_rules: &[(&str, RuleMatchType, &str, i32)] = &[
         // Transfers & Card Payments
         (

@@ -21,3 +21,27 @@ pub use spending::{
     compute_month_bridge, compute_spending_breakdown, CategoryRanking, MerchantRanking,
     MonthBridge, MonthBridgeItem, SpendingBreakdown,
 };
+
+fn is_likely_unlinked_transfer(raw_description: &str) -> bool {
+    const MARKERS: &[&str] = &[
+        "CREDIT CARD PAYMENT",
+        "AMEX BILL PAYMENT",
+        "MB-CREDIT CARD",
+        "PAYMENT - THANK YOU",
+        "PAYMENT RECEIVED",
+        "PAYMENT THANK YOU",
+        "ONLINE BANKING PAYMENT",
+        "ONLINE TRANSFER",
+        "INTERNAL TRANSFER",
+        "MB-TRANSFER",
+        "WWW TRANSFER",
+        "FIND & SAVE",
+        "AUTOPAY",
+        "AUTOMATIC PAYMENT",
+        "TFR-TO",
+        "TFR-FR",
+        "LOC PAY",
+    ];
+    let description = raw_description.to_ascii_uppercase();
+    MARKERS.iter().any(|marker| description.contains(marker))
+}

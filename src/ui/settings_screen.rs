@@ -1690,9 +1690,10 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 app.render_ui(ui);
             });
+            output.textures_delta.clear();
         }
         assert!(app.settings_state.cached_micro_model_stats.is_some());
         assert_eq!(app.db.count_learning_examples().unwrap(), 1);

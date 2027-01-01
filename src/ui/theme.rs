@@ -28,7 +28,7 @@ pub struct KpiItem<'a> {
     pub title: &'a str,
     pub value: String,
     pub subtitle: Option<String>,
-    /// Accent for the value; `None` renders it in the normal text colour.
+    /// Accent for the value and left edge; `None` uses normal text with no bar.
     pub accent: Option<Color32>,
 }
 
@@ -217,7 +217,7 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                     .accent
                     .map(|c| semantic_color(c, dark))
                     .unwrap_or_else(|| ui.visuals().text_color());
-                egui::Frame::new()
+                let card = egui::Frame::new()
                     .fill(bg)
                     .stroke(Stroke::new(stroke_w, border))
                     .corner_radius(8.0)
@@ -246,10 +246,23 @@ pub fn kpi_card_grid(ui: &mut Ui, items: &[KpiItem<'_>], min_card_width: f32) {
                                 ui.add(
                                     egui::Label::new(RichText::new(sub).size(11.0).color(sub_col))
                                         .truncate(),
-                                );
+                                )
+                                .on_hover_text(sub);
                             }
                         });
                     });
+                if item.accent.is_some() {
+                    let rect = card.response.rect;
+                    let x = rect.left() + stroke_w;
+                    ui.painter().rect_filled(
+                        Rect::from_min_max(
+                            egui::pos2(x, rect.top() + 9.0),
+                            egui::pos2(x + 3.0, rect.bottom() - 9.0),
+                        ),
+                        0.0,
+                        accent_col,
+                    );
+                }
             }
         });
     }
@@ -504,7 +517,7 @@ mod tests {
                     )),
                     ..Default::default()
                 };
-                let _ = ctx.run_ui(raw, |ui| {
+                let mut output = ctx.run_ui(raw, |ui| {
                     egui::CentralPanel::default().show(ui, |ui| {
                         let items = vec![
                             KpiItem {
@@ -542,6 +555,7 @@ mod tests {
                         );
                     });
                 });
+                output.textures_delta.clear();
             }
         }
     }

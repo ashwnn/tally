@@ -748,7 +748,8 @@ mod tests {
             )),
             ..Default::default()
         };
-        let _ = ctx.run_ui(raw, |ui| app.render_ui(ui));
+        let mut output = ctx.run_ui(raw, |ui| app.render_ui(ui));
+        output.textures_delta.clear();
     }
 
     fn make_app() -> (FinanceApp, i64) {

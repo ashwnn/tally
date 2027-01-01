@@ -1329,11 +1329,12 @@ mod tests {
                 )),
                 ..Default::default()
             };
-            let _ = ctx.run_ui(raw, |ui| {
+            let mut output = ctx.run_ui(raw, |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
                     show(&mut app, ui);
                 });
             });
+            output.textures_delta.clear();
         }
     }
 }

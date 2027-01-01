@@ -1,3 +1,4 @@
+use super::is_likely_unlinked_transfer;
 use crate::db::Database;
 use crate::error::Result;
 use crate::models::{Category, CategoryKind};
@@ -52,32 +53,6 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
     // Collect all non-transfer active months so months with zero spending (e.g. income-only months)
     // remain represented in the monthly series.
     let mut active_months: BTreeSet<String> = BTreeSet::new();
-    {
-        let mut stmt = db.conn().prepare(
-            "SELECT DISTINCT e.month
-             FROM v_effective_transactions e
-             LEFT JOIN categories c ON c.id = e.category_id
-             WHERE e.transfer_group_id IS NULL
-               AND COALESCE(c.kind, 'discretionary') != 'transfer'
-             ORDER BY e.month ASC",
-        )?;
-        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
-        for m in rows {
-            active_months.insert(m?);
-        }
-    }
-
-    if active_months.is_empty() {
-        return Ok(BurnReport {
-            window_months: 0,
-            gross_monthly_cents: 0,
-            essential_monthly_cents: 0,
-            trimmed_median_monthly_cents: 0,
-            trimmed_mean_monthly_cents: 0,
-            yoy_change_pct: None,
-            monthly_series: Vec::new(),
-        });
-    }
 
     let mut gross_by_month: HashMap<String, i64> = HashMap::new();
     let mut essential_by_month: HashMap<String, i64> = HashMap::new();
@@ -87,12 +62,13 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
 
     {
         let mut stmt = db.conn().prepare(
-            "SELECT e.month, e.category_id, e.amount_cents, e.is_one_off
+            "SELECT e.month, e.category_id, e.amount_cents, e.is_one_off,
+                    CASE WHEN e.category_id IS NULL THEN t.raw_description END
              FROM v_effective_transactions e
+             INNER JOIN transactions t ON t.id = e.transaction_id
              LEFT JOIN categories c ON c.id = e.category_id
              WHERE e.transfer_group_id IS NULL
-               AND COALESCE(c.kind, 'discretionary') != 'transfer'
-               AND (e.amount_cents < 0 OR c.id IS NOT NULL)",
+               AND COALESCE(c.kind, 'discretionary') != 'transfer'",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -100,11 +76,22 @@ pub fn compute_burn(db: &Database, window: &BurnWindow) -> Result<BurnReport> {
                 r.get::<_, Option<i64>>(1)?,
                 r.get::<_, i64>(2)?,
                 r.get::<_, i64>(3)? != 0,
+                r.get::<_, Option<String>>(4)?,
             ))
         })?;
 
         for row in rows {
-            let (month, category_id, amount_cents, is_one_off) = row?;
+            let (month, category_id, amount_cents, is_one_off, uncategorized_description) = row?;
+            if uncategorized_description
+                .as_deref()
+                .is_some_and(is_likely_unlinked_transfer)
+            {
+                continue;
+            }
+            active_months.insert(month.clone());
+            if category_id.is_none() && amount_cents >= 0 {
+                continue;
+            }
             let (kind, is_excluded) = match category_id.and_then(|id| cat_map.get(&id)) {
                 Some(cat) => {
                     let excluded = excluded_set.contains(&cat.id)
@@ -330,6 +317,64 @@ mod tests {
             db.set_transaction_one_off(id, true).unwrap();
         }
         id
+    }
+
+    #[test]
+    fn burn_excludes_single_sided_uncategorized_payments() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Card", AccountType::ChargeCard, "2000", None, "CAD")
+            .unwrap();
+        insert_txn(
+            &db,
+            bank.id,
+            "2025-01-02",
+            -50_000,
+            None,
+            None,
+            false,
+            "MB-CREDIT CARD/LOC PAY",
+        );
+        insert_txn(
+            &db,
+            bank.id,
+            "2025-01-03",
+            -30_000,
+            None,
+            None,
+            false,
+            "AMEX BILL PAYMENT",
+        );
+        insert_txn(
+            &db,
+            card.id,
+            "2025-02-04",
+            90_000,
+            None,
+            None,
+            false,
+            "PAYMENT - THANK YOU",
+        );
+        let empty = compute_burn(&db, &BurnWindow::default()).unwrap();
+        assert!(empty.monthly_series.is_empty());
+        assert_eq!(empty.gross_monthly_cents, 0);
+
+        insert_txn(
+            &db,
+            card.id,
+            "2025-01-05",
+            -2_500,
+            None,
+            None,
+            false,
+            "Bookshop",
+        );
+        let report = compute_burn(&db, &BurnWindow::default()).unwrap();
+        assert_eq!(report.monthly_series.len(), 1);
+        assert_eq!(report.gross_monthly_cents, 2_500);
     }
 
     #[test]

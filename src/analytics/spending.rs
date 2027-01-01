@@ -1,3 +1,4 @@
+use super::is_likely_unlinked_transfer;
 use crate::db::Database;
 use crate::error::{FinanceError, Result};
 use crate::models::CategoryKind;
@@ -792,7 +793,8 @@ pub(crate) fn query_filtered_window_rows(
                 COALESCE(c.kind, 'discretionary') AS cat_kind,
                 e.merchant_id,
                 COALESCE(m.canonical_name, NULLIF(trim(t.clean_description), ''), t.raw_description) AS merchant_label,
-                -e.amount_cents AS spend_cents
+                -e.amount_cents AS spend_cents,
+                CASE WHEN e.category_id IS NULL THEN t.raw_description END
          FROM v_effective_transactions e
          INNER JOIN transactions t ON t.id = e.transaction_id
          INNER JOIN accounts a ON a.id = e.account_id
@@ -817,9 +819,15 @@ pub(crate) fn query_filtered_window_rows(
             exclude_one_offs_flag
         ],
         |r| {
+            if r.get::<_, Option<String>>(10)?
+                .as_deref()
+                .is_some_and(is_likely_unlinked_transfer)
+            {
+                return Ok(None);
+            }
             let txn_date_s: String = r.get(3)?;
             let kind_str: String = r.get(6)?;
-            Ok(EffectiveSpendRow {
+            Ok(Some(EffectiveSpendRow {
                 txn_id: r.get(0)?,
                 account_id: r.get(1)?,
                 account_label: r.get(2)?,
@@ -830,11 +838,12 @@ pub(crate) fn query_filtered_window_rows(
                 merchant_id: r.get(7)?,
                 merchant_label: r.get(8)?,
                 spend_cents: r.get(9)?,
-            })
+            }))
         },
     )?;
 
-    rows.collect::<std::result::Result<Vec<_>, _>>()
+    rows.filter_map(|row| row.transpose())
+        .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(Into::into)
 }
 
@@ -861,9 +870,11 @@ pub fn compute_month_bridge_filtered(
 
     let mut stmt = db.conn().prepare(
         "SELECT e.category_id,
-                MAX(SUM(CASE WHEN e.month = ?1 THEN -e.amount_cents ELSE 0 END), 0) AS prev_cents,
-                MAX(SUM(CASE WHEN e.month = ?2 THEN -e.amount_cents ELSE 0 END), 0) AS curr_cents
+                SUM(CASE WHEN e.month = ?1 THEN -e.amount_cents ELSE 0 END) AS prev_cents,
+                SUM(CASE WHEN e.month = ?2 THEN -e.amount_cents ELSE 0 END) AS curr_cents,
+                CASE WHEN e.category_id IS NULL THEN t.raw_description END AS uncategorized_description
          FROM v_effective_transactions e
+         INNER JOIN transactions t ON t.id = e.transaction_id
          LEFT JOIN categories c ON c.id = e.category_id
          WHERE e.transfer_group_id IS NULL
            AND COALESCE(c.kind, 'discretionary') IN ('essential', 'discretionary')
@@ -871,7 +882,7 @@ pub fn compute_month_bridge_filtered(
            AND e.month IN (?1, ?2)
            AND (?3 IS NULL OR e.account_id = ?3)
            AND (?4 = 0 OR e.is_one_off = 0)
-         GROUP BY e.category_id",
+         GROUP BY e.category_id, uncategorized_description",
     )?;
 
     let mut items = Vec::new();
@@ -885,12 +896,27 @@ pub fn compute_month_bridge_filtered(
                 r.get::<_, Option<i64>>(0)?,
                 r.get::<_, Option<i64>>(1)?.unwrap_or(0),
                 r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<String>>(3)?,
             ))
         },
     )?;
 
+    let mut by_category = HashMap::new();
     for row in rows {
-        let (cat_id, prev_cents, curr_cents) = row?;
+        let (cat_id, prev_cents, curr_cents, uncategorized_description) = row?;
+        if uncategorized_description
+            .as_deref()
+            .is_some_and(is_likely_unlinked_transfer)
+        {
+            continue;
+        }
+        let (prev, curr) = by_category.entry(cat_id).or_insert((0i64, 0i64));
+        *prev += prev_cents;
+        *curr += curr_cents;
+    }
+    for (cat_id, (prev, curr)) in by_category {
+        let prev_cents = prev.max(0);
+        let curr_cents = curr.max(0);
         if prev_cents == 0 && curr_cents == 0 {
             continue;
         }
@@ -914,6 +940,7 @@ pub fn compute_month_bridge_filtered(
             .cmp(&a.delta_cents.abs())
             .then_with(|| b.curr_cents.cmp(&a.curr_cents))
             .then_with(|| a.category_name.cmp(&b.category_name))
+            .then_with(|| a.category_id.cmp(&b.category_id))
     });
 
     Ok(MonthBridge {
@@ -1061,6 +1088,57 @@ mod tests {
         })
         .unwrap()
         .unwrap()
+    }
+
+    #[test]
+    fn spending_and_month_bridge_skip_uncategorized_payment_descriptions() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let grocery = db
+            .find_category_by_path("Food > Groceries")
+            .unwrap()
+            .unwrap();
+        insert_test_txn(
+            &db,
+            bank.id,
+            "2025-01-03",
+            -30_000,
+            None,
+            None,
+            "MB-CREDIT CARD",
+        );
+        insert_test_txn(
+            &db,
+            bank.id,
+            "2025-02-01",
+            -50_000,
+            None,
+            None,
+            "AMEX BILL PAYMENT",
+        );
+        insert_test_txn(&db, bank.id, "2025-02-02", -2_500, None, None, "Bookshop");
+        insert_test_txn(
+            &db,
+            bank.id,
+            "2025-02-03",
+            -1_000,
+            None,
+            Some(grocery.id),
+            "LOC PAY",
+        );
+
+        let breakdown = compute_spending_breakdown(
+            &db,
+            NaiveDate::from_ymd_opt(2025, 2, 1).unwrap(),
+            NaiveDate::from_ymd_opt(2025, 2, 28).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(breakdown.total_spend_cents, 3_500);
+        let bridge = compute_month_bridge(&db, "2025-01", "2025-02").unwrap();
+        assert_eq!(bridge.prev_total_cents, 0);
+        assert_eq!(bridge.curr_total_cents, 3_500);
     }
 
     #[test]

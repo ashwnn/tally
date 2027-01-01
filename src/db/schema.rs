@@ -530,5 +530,110 @@ pub fn migrations() -> Migrations<'static> {
         ALTER TABLE budgets_new RENAME TO budgets;
         "#,
         ),
+        M::up(
+            r#"
+        DROP VIEW IF EXISTS v_monthly_cash_flow;
+        CREATE VIEW v_monthly_cash_flow AS
+        SELECT
+            e.month,
+            SUM(CASE
+                WHEN c.kind = 'income' OR (c.id IS NULL AND e.amount_cents > 0 AND a.is_asset = 1)
+                THEN e.amount_cents ELSE 0 END) AS income_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND COALESCE(c.kind, 'discretionary') IN ('essential', 'discretionary')
+                THEN -e.amount_cents ELSE 0 END) AS spending_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND c.kind = 'essential'
+                THEN -e.amount_cents ELSE 0 END) AS essential_spending_cents,
+            SUM(CASE
+                WHEN e.amount_cents < 0 AND c.kind = 'savings'
+                THEN -e.amount_cents ELSE 0 END) AS savings_contrib_cents
+        FROM v_effective_transactions e
+        INNER JOIN accounts a ON a.id = e.account_id
+        LEFT JOIN categories c ON c.id = e.category_id
+        WHERE e.transfer_group_id IS NULL
+          AND COALESCE(c.kind, 'discretionary') != 'transfer'
+        GROUP BY e.month
+        ORDER BY e.month ASC;
+
+        WITH expanded(pattern, child_name, priority) AS (
+            VALUES
+                ('MB-CREDIT CARD', 'Credit Card Payment', 45),
+                ('CREDIT CARD PAYMENT', 'Credit Card Payment', 45),
+                ('BILL PAYMENT', 'Credit Card Payment', 35),
+                ('VISA PAYMENT', 'Credit Card Payment', 45),
+                ('MASTERCARD PAYMENT', 'Credit Card Payment', 45),
+                ('AUTOPAY', 'Credit Card Payment', 40),
+                ('AUTOMATIC PAYMENT', 'Credit Card Payment', 40),
+                ('MB-TRANSFER', 'Account Transfer', 45),
+                ('WWW TRANSFER', 'Account Transfer', 45),
+                ('TRANSFER TO', 'Account Transfer', 35),
+                ('TRANSFER FROM', 'Account Transfer', 35),
+                ('TFR-TO', 'Account Transfer', 40),
+                ('TFR-FR', 'Account Transfer', 40),
+                ('E-TFR', 'e-Transfer', 35),
+                ('INTERAC E-TFR', 'e-Transfer', 40),
+                ('LOC PAY', 'Account Transfer', 40)
+        )
+        INSERT INTO rules (pattern, match_type, category_id, priority, created_from, enabled)
+        SELECT e.pattern, 'contains', c.id, e.priority, 'builtin', 1
+        FROM expanded e
+        INNER JOIN categories p ON p.parent_id IS NULL AND p.name = 'Transfers'
+        INNER JOIN categories c ON c.parent_id = p.id AND c.name = e.child_name
+        WHERE NOT EXISTS (
+            SELECT 1 FROM rules r
+            WHERE lower(r.pattern) = lower(e.pattern) AND r.match_type = 'contains'
+        );
+        "#,
+        ),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::seed::seed_defaults;
+    use rusqlite::Connection;
+
+    #[test]
+    fn transfer_rule_migration_backfills_missing_rules_without_replacing_user_rules() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let migrations = migrations();
+        migrations.to_version(&mut conn, 3).unwrap();
+        seed_defaults(&conn).unwrap();
+        conn.execute_batch(
+            "DELETE FROM rules WHERE pattern = 'MB-CREDIT CARD';
+             UPDATE rules SET pattern = 'loc pay', priority = 120, created_from = 'user'
+             WHERE pattern = 'LOC PAY';",
+        )
+        .unwrap();
+
+        migrations.to_latest(&mut conn).unwrap();
+
+        let rule = |pattern: &str| {
+            conn.query_row(
+                "SELECT c.name, r.priority, r.created_from, COUNT(*) OVER ()
+                 FROM rules r JOIN categories c ON c.id = r.category_id
+                 WHERE LOWER(r.pattern) = LOWER(?1) AND r.match_type = 'contains'",
+                [pattern],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i32>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                },
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            rule("MB-CREDIT CARD"),
+            ("Credit Card Payment".into(), 45, "builtin".into(), 1)
+        );
+        assert_eq!(
+            rule("LOC PAY"),
+            ("Account Transfer".into(), 120, "user".into(), 1)
+        );
+    }
 }

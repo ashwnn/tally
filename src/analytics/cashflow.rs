@@ -1,7 +1,9 @@
+use super::is_likely_unlinked_transfer;
 use crate::analytics::networth::compute_liquid_assets_cents;
 use crate::db::Database;
 use crate::error::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonthlyCashFlow {
@@ -35,13 +37,10 @@ pub fn compute_cash_flow(
     essential_monthly_burn_cents: i64,
 ) -> Result<CashFlowSummary> {
     let mut stmt = db.conn().prepare(
-        "SELECT month,
-                SUM(MAX(income, 0)),
-                SUM(MAX(spend, 0)),
-                SUM(CASE WHEN kind = 'essential' THEN MAX(spend, 0) ELSE 0 END)
-         FROM (
-             SELECT e.month AS month,
+        "SELECT e.month,
                     COALESCE(c.kind, 'discretionary') AS kind,
+                    e.category_id,
+                    CASE WHEN e.category_id IS NULL THEN t.raw_description END AS uncategorized_description,
                     SUM(CASE
                         WHEN c.kind = 'income' THEN e.amount_cents
                         WHEN c.id IS NULL AND e.amount_cents > 0 AND a.is_asset = 1 THEN e.amount_cents
@@ -52,37 +51,61 @@ pub fn compute_cash_flow(
                         ELSE 0 END) AS spend
              FROM v_effective_transactions e
              INNER JOIN accounts a ON a.id = e.account_id
+             INNER JOIN transactions t ON t.id = e.transaction_id
              LEFT JOIN categories c ON c.id = e.category_id
              WHERE e.transfer_group_id IS NULL
                AND COALESCE(c.kind, 'discretionary') != 'transfer'
-             GROUP BY e.month, e.category_id
-         )
-         GROUP BY month
-         ORDER BY month ASC",
+             GROUP BY e.month, e.category_id, uncategorized_description",
     )?;
 
-    let rows = stmt.query_map([], |r| {
-        let month: String = r.get(0)?;
-        let income_cents: i64 = r.get(1)?;
-        let spending_cents: i64 = r.get(2)?;
-        let essential_cents: i64 = r.get(3)?;
-        let saved_cents = income_cents - spending_cents;
-        let savings_rate_pct = if income_cents > 0 {
-            Some((saved_cents as f64 / income_cents as f64) * 100.0)
-        } else {
-            None
-        };
-        Ok(MonthlyCashFlow {
-            month,
-            income_cents,
-            spending_cents,
-            essential_cents,
-            saved_cents,
-            savings_rate_pct,
+    let mut categories = HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if row
+            .get::<_, Option<String>>(3)?
+            .as_deref()
+            .is_some_and(is_likely_unlinked_transfer)
+        {
+            continue;
+        }
+        let month: String = row.get(0)?;
+        let kind: String = row.get(1)?;
+        let category_id: Option<i64> = row.get(2)?;
+        let (income, spend) = categories
+            .entry((month, category_id, kind))
+            .or_insert((0i64, 0i64));
+        *income += row.get::<_, i64>(4)?;
+        *spend += row.get::<_, i64>(5)?;
+    }
+    let mut months = BTreeMap::new();
+    for ((month, _, kind), (income, spend)) in categories {
+        let (income_cents, spending_cents, essential_cents) =
+            months.entry(month).or_insert((0, 0, 0));
+        *income_cents += income.max(0);
+        *spending_cents += spend.max(0);
+        if kind == "essential" {
+            *essential_cents += spend.max(0);
+        }
+    }
+    let monthly: Vec<_> = months
+        .into_iter()
+        .map(|(month, (income_cents, spending_cents, essential_cents))| {
+            let saved_cents = income_cents - spending_cents;
+            let savings_rate_pct = if income_cents > 0 {
+                Some((saved_cents as f64 / income_cents as f64) * 100.0)
+            } else {
+                None
+            };
+            MonthlyCashFlow {
+                month,
+                income_cents,
+                spending_cents,
+                essential_cents,
+                saved_cents,
+                savings_rate_pct,
+            }
         })
-    })?;
-
-    let monthly = rows.collect::<std::result::Result<Vec<_>, _>>()?;
+        .collect();
 
     let tail_start = monthly.len().saturating_sub(12);
     let tail = &monthly[tail_start..];
@@ -299,5 +322,50 @@ mod tests {
         assert_eq!(summary.monthly[0].income_cents, 300_000);
         assert_eq!(summary.monthly[0].spending_cents, 15_000);
         assert_eq!(summary.monthly[0].saved_cents, 285_000);
+
+        let view_income: i64 = db
+            .conn()
+            .query_row(
+                "SELECT income_cents FROM v_monthly_cash_flow WHERE month = '2025-01'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(view_income, 300_000);
+    }
+
+    #[test]
+    fn cashflow_excludes_single_sided_uncategorized_payments() {
+        let db = Database::open_in_memory().unwrap();
+        let bank = db
+            .upsert_account("Bank", AccountType::Chequing, "1000", None, "CAD")
+            .unwrap();
+        let card = db
+            .upsert_account("Card", AccountType::CreditCard, "2000", None, "CAD")
+            .unwrap();
+        let add =
+            |account_id, date: &str, amount_cents, description: &str| {
+                db.conn().execute(
+                "INSERT INTO transactions (account_id, txn_date, amount_cents, raw_description,
+                  clean_description, fingerprint) VALUES (?1, ?2, ?3, ?4, ?4, ?4)",
+                rusqlite::params![account_id, date, amount_cents, description],
+            ).unwrap();
+            };
+        add(bank.id, "2025-01-02", -50_000, "MB-CREDIT CARD/LOC PAY");
+        add(bank.id, "2025-01-03", -30_000, "AMEX BILL PAYMENT");
+        add(card.id, "2025-01-04", 90_000, "PAYMENT - THANK YOU");
+        add(bank.id, "2025-01-05", 20_000, "tfr-fr savings");
+        add(bank.id, "2025-02-05", -9_000, "LOC PAY");
+        let empty = compute_cash_flow(&db, 0).unwrap();
+        assert!(empty.monthly.is_empty());
+        assert_eq!(empty.trailing_12m_income_cents, 0);
+        assert_eq!(empty.trailing_12m_spending_cents, 0);
+
+        add(bank.id, "2025-01-06", 10_000, "Deposit");
+        add(card.id, "2025-01-07", -2_500, "Bookshop");
+        let summary = compute_cash_flow(&db, 0).unwrap();
+        assert_eq!(summary.monthly.len(), 1);
+        assert_eq!(summary.trailing_12m_income_cents, 10_000);
+        assert_eq!(summary.trailing_12m_spending_cents, 2_500);
     }
 }
